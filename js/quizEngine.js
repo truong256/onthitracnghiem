@@ -1,7 +1,7 @@
 /**
  * Quiz Engine: Session State, Navigation, Timer, Evaluation & Scoring
- * Supports Fisher-Yates randomization, stable-key option shuffling,
- * persistent session states, and rich question types:
+ * Supports Fisher-Yates randomization, balanced single-choice option placement,
+ * stable-key option shuffling, persistent session states, and rich question types:
  * - single_choice
  * - multiple_choice
  * - fill_blank
@@ -15,46 +15,255 @@ import { store } from './store.js';
 import { sounds } from './audio.js';
 
 /**
- * Fisher-Yates array shuffling algorithm
+ * Shared HTML escaping utility to prevent XSS across UI engines
  */
-export function shuffleArray(arr) {
+export function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+/**
+ * Normalize free-text input for case-insensitive, Unicode NFC, and whitespace-insensitive comparison.
+ * Preserves Vietnamese diacritics so "Dung" does NOT match "Đúng".
+ */
+export function normalizeTextAnswer(val) {
+  return String(val ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Deterministic seeded PRNG (Mulberry32) for reproducible tests and seeded quiz runs.
+ * Returns a function generating floats in [0, 1).
+ */
+export function createSeededRandom(seed = 1) {
+  let a = typeof seed === 'string'
+    ? Array.from(seed).reduce((acc, ch) => (Math.imul(31, acc) + ch.charCodeAt(0)) | 0, 0)
+    : (Number(seed) | 0);
+  if (a === 0) a = 0x6d2b79f5;
+  return function seededRandom() {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Pure Fisher-Yates array shuffling algorithm.
+ * Does not mutate input array; accepts an optional injectable RNG function.
+ */
+export function shuffleArray(arr, random = Math.random) {
   if (!Array.isArray(arr)) return [];
+  const rng = typeof random === 'function' ? random : Math.random;
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
 }
 
+// Positional references: "Tất cả các đáp án trên", "Các phương án phía dưới",
+// "Không có đáp án nào đúng ở trên", "Tất cả đều đúng", "Cả 3 đáp án trên", "Các ý nêu trên"
+const POSITIONAL_REF_REGEX = /(?:(?:tất\s+cả|cả(?:\s+(?:hai|ba|bốn|[234]))?|các|những|mọi|không\s+có)\s+(?:(?:các|những|hai|ba|bốn|[234])\s+)?(?:phương\s+án|đáp\s+án|ý|câu|lựa\s+chọn|nhận\s+định|khẳng\s+định)\s+(?:nào\s+)?(?:đúng\s+|sai\s+)?(?:nêu\s+|ở\s+|phía\s+|bên\s+)?(?:trên|dưới)\b|(?:phương\s+án|đáp\s+án|ý|lựa\s+chọn|nhận\s+định|khẳng\s+định)\s+(?:nào\s+)?(?:đúng\s+|sai\s+)?(?:nêu\s+|ở\s+|phía\s+|bên\s+)(?:trên|dưới)\b|(?:phương\s+án|đáp\s+án|ý|lựa\s+chọn)\s+(?:trên|dưới)\b|(?:tất\s+cả|cả\s+(?:hai|ba|bốn|[234]))\s+(?:(?:các\s+)?(?:phương\s+án|đáp\s+án|ý|lựa\s+chọn)\s+)?đều\s+(?:đúng|sai|chính\s+xác|hợp\s+lý)\b|\bkhông\s+có\s+(?:phương\s+án|đáp\s+án|ý|lựa\s+chọn)\s+nào\s+(?:đúng|sai|phù\s+hợp)\b)/i;
+
+// Direct key references: "Cả A và B", "Ý A và C", "Phương án A, B",
+// "A và B đều đúng", "A, B, C đều sai", "Chỉ A và D", "Đáp án A đúng, B sai"
+const KEY_REF_REGEX = /(?:(?:cả|chỉ|phương\s+án|đáp\s+án|ý|lựa\s+chọn|câu)\s+[a-d](?:\s*(?:,|và|hoặc|với|&)\s*[a-d])+\b|\b[a-d](?:\s*(?:,|và|hoặc|&)\s*[a-d])+\s+(?:đều\s+)?(?:đúng|sai)\b|(?:phương\s+án|đáp\s+án|ý|lựa\s+chọn)\s+[a-d]\s+(?:đúng|sai)\b)/i;
+
+function hasOrderDependencyText(text) {
+  if (!text || typeof text !== 'string') return false;
+  return POSITIONAL_REF_REGEX.test(text) || KEY_REF_REGEX.test(text);
+}
+
 /**
- * Checks if question or option content depends on the visual order of options
- * (e.g. "Tất cả các đáp án trên", "Cả A và B", "Ý A và C", "Không có đáp án nào đúng ở trên")
+ * Checks if question or option content depends on the visual order or letter labels of options
+ * (e.g. "Tất cả các đáp án trên", "Cả A và B đều đúng", "Ý A và C", "Các đáp án phía dưới")
  */
 export function isOptionOrderDependent(question) {
-  if (!question) return false;
-  const orderDependentRegex = /(tất cả|cả|các phương án|phương án|đáp án|ý)\s+(trên|dưới|a\s*,\s*b|a\s*và\s*b|b\s*và\s*c|a\s*và\s*c|cả\s*ba|cả\s*bốn)/i;
-
-  if (orderDependentRegex.test(question.content || '')) return true;
+  if (!question || typeof question !== 'object') return false;
+  if (hasOrderDependencyText(question.content)) return true;
 
   if (Array.isArray(question.options)) {
     for (const opt of question.options) {
-      if (orderDependentRegex.test(opt.content || '')) return true;
+      if (opt && hasOrderDependencyText(opt.content)) return true;
     }
   }
   return false;
 }
 
+/**
+ * Normalize options with canonical origKey, visualKey, id, and isCorrect flags.
+ */
+function normalizeChoiceOptions(question) {
+  const options = Array.isArray(question.options) ? question.options : [];
+  const rawCorrect = Array.isArray(question.correctAnswers) && question.correctAnswers.length > 0
+    ? question.correctAnswers
+    : options.filter(o => o && o.isCorrect).map((o, idx) => o.origKey || o.key || String.fromCharCode(65 + idx));
+  const correctSet = new Set(rawCorrect.map(k => String(k).toUpperCase()));
+
+  const normalized = options.map((opt, idx) => {
+    const fallbackKey = String.fromCharCode(65 + idx);
+    const origKey = String(opt.origKey || opt.key || fallbackKey);
+    const isCorrect = Boolean(opt.isCorrect || correctSet.has(origKey.toUpperCase()));
+    return {
+      ...opt,
+      key: origKey,
+      origKey,
+      visualKey: opt.visualKey || opt.key || fallbackKey,
+      id: opt.id || origKey || `opt-${idx + 1}`,
+      isCorrect
+    };
+  });
+
+  const canonicalCorrect = normalized.filter(o => o.isCorrect).map(o => o.origKey);
+  return {
+    options: normalized,
+    correctAnswers: canonicalCorrect.length > 0 ? canonicalCorrect : rawCorrect.map(String)
+  };
+}
+
+/**
+ * Shuffles a single question's options/statements/pools on a deep copy without mutating the input.
+ * Supports optional position-balance tracker for single_choice questions in a quiz session.
+ */
+export function shuffleQuestionOptions(question, random = Math.random, balanceTracker = null, shouldShuffle = true) {
+  if (!question || typeof question !== 'object') return question;
+  const rng = typeof random === 'function' ? random : Math.random;
+  const qCopy = JSON.parse(JSON.stringify(question));
+
+  if (qCopy.type === 'single_choice' || qCopy.type === 'multiple_choice') {
+    const { options: optsWithOrig, correctAnswers } = normalizeChoiceOptions(qCopy);
+    qCopy.correctAnswers = correctAnswers;
+
+    const canShuffle = shouldShuffle && !isOptionOrderDependent(qCopy) && optsWithOrig.length > 1;
+    let finalOpts = canShuffle ? shuffleArray(optsWithOrig, rng) : optsWithOrig;
+
+    // Soft-balanced position distribution and streak guard for single_choice
+    if (qCopy.type === 'single_choice' && balanceTracker && finalOpts.length > 1) {
+      const k = finalOpts.length;
+      let correctIdx = finalOpts.findIndex(o => o.isCorrect);
+
+      if (!balanceTracker.countsBySize) {
+        balanceTracker.countsBySize = new Map();
+      }
+      if (!balanceTracker.countsBySize.has(k)) {
+        balanceTracker.countsBySize.set(k, new Map());
+      }
+      const sizeCounts = balanceTracker.countsBySize.get(k);
+
+      if (canShuffle && correctIdx !== -1) {
+        const getCount = (i) => sizeCounts.get(i) || 0;
+        let minCount = Infinity;
+        for (let i = 0; i < k; i++) {
+          const c = getCount(i);
+          if (c < minCount) minCount = c;
+        }
+
+        const maxStreak = balanceTracker.maxStreak || 2;
+        const violatesStreak = (i) => i === balanceTracker.lastCorrectIndex && balanceTracker.streakCount >= maxStreak;
+        const violatesBalance = (getCount(correctIdx) - minCount) >= 2;
+
+        if (violatesStreak(correctIdx) || violatesBalance) {
+          const weightedCandidates = [];
+          for (let i = 0; i < k; i++) {
+            if (!violatesStreak(i) && getCount(i) <= minCount + 1) {
+              const weight = (minCount + 2) - getCount(i); // weight 2 for minCount, 1 for minCount + 1
+              for (let w = 0; w < weight; w++) {
+                weightedCandidates.push(i);
+              }
+            }
+          }
+          if (weightedCandidates.length === 0) {
+            for (let i = 0; i < k; i++) {
+              if (!violatesStreak(i)) weightedCandidates.push(i);
+            }
+          }
+          if (weightedCandidates.length > 0) {
+            const targetIdx = weightedCandidates[Math.floor(rng() * weightedCandidates.length)];
+            [finalOpts[correctIdx], finalOpts[targetIdx]] = [finalOpts[targetIdx], finalOpts[correctIdx]];
+            correctIdx = targetIdx;
+          }
+        }
+
+        // Only count shuffleable questions toward balance quota so unshuffleable questions never force compensation
+        sizeCounts.set(correctIdx, getCount(correctIdx) + 1);
+      }
+
+      if (correctIdx !== -1) {
+        if (correctIdx === balanceTracker.lastCorrectIndex) {
+          balanceTracker.streakCount++;
+        } else {
+          balanceTracker.lastCorrectIndex = correctIdx;
+          balanceTracker.streakCount = 1;
+        }
+      }
+    }
+
+    qCopy.options = finalOpts.map((opt, oIdx) => ({
+      ...opt,
+      visualKey: canShuffle ? String.fromCharCode(65 + oIdx) : (opt.key || String.fromCharCode(65 + oIdx))
+    }));
+    return qCopy;
+  }
+
+  if (qCopy.type === 'matching' && Array.isArray(qCopy.pairs)) {
+    qCopy.pairs = qCopy.pairs.map((p, pIdx) => ({
+      ...p,
+      id: p.id || `pair-${pIdx + 1}`
+    }));
+    const leftItems = qCopy.pairs.map(p => ({ id: p.id, text: p.left }));
+    const rightItems = qCopy.pairs.map(p => ({ id: p.id, text: p.right }));
+    qCopy.sessionColumnA = shouldShuffle ? shuffleArray(leftItems, rng) : leftItems;
+    qCopy.sessionColumnB = shouldShuffle ? shuffleArray(rightItems, rng) : rightItems;
+    return qCopy;
+  }
+
+  if (qCopy.type === 'drag_drop') {
+    const basePool = qCopy.optionsPool || (qCopy.pairs || []).map(p => p.correctAnswer);
+    qCopy.optionsPool = shouldShuffle ? shuffleArray(basePool, rng) : [...basePool];
+    return qCopy;
+  }
+
+  if (qCopy.type === 'drag_drop_columns') {
+    const basePool = qCopy.allItems || qCopy.optionsPool || (qCopy.columns || []).flatMap(col => col.correctItems || []);
+    qCopy.optionsPool = shouldShuffle ? shuffleArray(basePool, rng) : [...basePool];
+    if (qCopy.allItems) {
+      qCopy.allItems = [...qCopy.optionsPool];
+    }
+    return qCopy;
+  }
+
+  if (qCopy.type === 'true_false_group' && Array.isArray(qCopy.items)) {
+    if (shouldShuffle && qCopy.items.length > 1) {
+      qCopy.items = shuffleArray(qCopy.items, rng).map((item, idx) => ({
+        ...item,
+        order: idx + 1
+      }));
+    }
+    return qCopy;
+  }
+
+  return qCopy;
+}
+
 export class QuizEngine {
   constructor(options = {}) {
     this.options = options;
+    this.random = typeof options.random === 'function'
+      ? options.random
+      : (options.seed !== undefined ? createSeededRandom(options.seed) : Math.random);
     this.exercise = null;
     this.questions = [];
     this.currentIndex = 0;
-    this.userAnswers = {}; // qId -> user answer
+    this.userAnswers = {}; // qId -> user answer (using canonical origKey for choices)
     this.flaggedQuestions = new Set();
     this.checkedQuestions = new Set(); // qId -> boolean for instant check
-    this.mode = 'all'; // 'all' | 'random' | 'wrong_only' | 'quick' | 'exam'
+    this.mode = 'all'; // 'all' | 'random' | 'wrong_only' | 'quick' | 'exam' | 'random_50'
     this.instantCheck = true; // default practice mode allows checking
     this.timeLimitSeconds = 15 * 60; // 15 mins default
     this.timeRemaining = this.timeLimitSeconds;
@@ -73,6 +282,12 @@ export class QuizEngine {
   startQuiz(config = {}) {
     this.clearTimer();
     this.config = config;
+    if (typeof config.random === 'function') {
+      this.random = config.random;
+    } else if (config.seed !== undefined) {
+      this.random = createSeededRandom(config.seed);
+    }
+
     this.mode = config.mode || 'all';
     this.instantCheck = config.instantCheck !== undefined ? config.instantCheck : (this.mode !== 'exam');
     this.userAnswers = {};
@@ -83,10 +298,10 @@ export class QuizEngine {
     this.startTime = new Date();
     this.endTime = null;
 
-    // Load exercise questions
+    // 1. Collect source questions (shallow array of references first to avoid cloning unused questions)
     let baseQuestions = [];
     if (config.questionsList && Array.isArray(config.questionsList)) {
-      baseQuestions = JSON.parse(JSON.stringify(config.questionsList));
+      baseQuestions = [...config.questionsList];
       this.exercise = config.exercise || {
         id: 'custom',
         title: 'BÀI ÔN TẬP TÙY BIẾN',
@@ -104,9 +319,8 @@ export class QuizEngine {
       };
     } else if (config.exerciseId === 'random_50' || this.mode === 'random_50' || config.isRandom50) {
       const allEx = store.getExercises();
-      baseQuestions = [];
       allEx.forEach(ex => {
-        baseQuestions.push(...JSON.parse(JSON.stringify(ex.questions)));
+        if (Array.isArray(ex.questions)) baseQuestions.push(...ex.questions);
       });
       const isExam = !this.instantCheck;
       this.exercise = {
@@ -116,9 +330,8 @@ export class QuizEngine {
       };
     } else if (config.exerciseId === 'all') {
       const allEx = store.getExercises();
-      baseQuestions = [];
       allEx.forEach(ex => {
-        baseQuestions.push(...JSON.parse(JSON.stringify(ex.questions)));
+        if (Array.isArray(ex.questions)) baseQuestions.push(...ex.questions);
       });
       const isCount50 = config.questionCount == 50;
       this.exercise = {
@@ -130,10 +343,14 @@ export class QuizEngine {
       const ex = store.getExercise(config.exerciseId || 'bai-1');
       if (!ex) throw new Error('Không tìm thấy bài ôn tập!');
       this.exercise = ex;
-      baseQuestions = JSON.parse(JSON.stringify(ex.questions));
+      baseQuestions = [...(ex.questions || [])];
     }
 
-    // Filter by question type if requested
+    if (baseQuestions.length === 0) {
+      throw new Error('Chưa có câu hỏi nào trong bài học hoặc chủ đề này! Bạn có thể thêm câu hỏi mới tại mục Quản trị.');
+    }
+
+    // 2. Filter by question type if requested
     if (config.questionFilter && config.questionFilter !== 'all') {
       const qFilter = config.questionFilter;
       baseQuestions = baseQuestions.filter(q => {
@@ -147,16 +364,16 @@ export class QuizEngine {
       }
     }
 
-    // Determine whether to shuffle question order
+    // 3. Determine whether to shuffle question order
     const shouldShuffleQuestions = config.shuffleQuestions !== undefined
       ? Boolean(config.shuffleQuestions)
-      : (this.mode === 'random' || this.mode === 'quick' || this.mode === 'exam' || this.mode === 'random_50' || config.exerciseId === 'random_50' || config.isRandom50);
+      : (this.mode === 'random' || this.mode === 'quick' || this.mode === 'exam' || this.mode === 'random_50' || config.exerciseId === 'random_50' || Boolean(config.isRandom50));
 
     if (shouldShuffleQuestions) {
-      baseQuestions = shuffleArray(baseQuestions);
+      baseQuestions = this.shuffleArray(baseQuestions);
     }
 
-    // Slice question count if needed
+    // 4. Slice question count if needed
     const parsedCount = (config.questionCount && config.questionCount !== 'all') ? parseInt(config.questionCount, 10) : null;
     if (this.mode === 'random_50' || config.exerciseId === 'random_50' || config.isRandom50) {
       const targetCount = parsedCount && parsedCount > 0 ? parsedCount : 50;
@@ -167,69 +384,36 @@ export class QuizEngine {
       baseQuestions = baseQuestions.slice(0, parsedCount || 10);
     }
 
-    // Determine whether to shuffle option positions
+    // 5. Determine whether to shuffle option positions
     const shouldShuffleOptions = config.shuffleOptions !== undefined
       ? Boolean(config.shuffleOptions)
       : true;
 
-    // Process questions: assign session index and shuffle options/columns
+    // Position balance tracker for single_choice questions in this session
+    const balanceTracker = {
+      counts: new Map(),
+      lastCorrectIndex: -1,
+      streakCount: 0,
+      maxStreak: 2
+    };
+
+    // 6. Deep-clone only the selected session questions and shuffle their options
+    const activeSubjectId = config.subjectId || (this.exercise && this.exercise.subjectId) || store.currentSubjectId;
+    if (this.exercise && !this.exercise.subjectId && activeSubjectId) {
+      this.exercise = { ...this.exercise, subjectId: activeSubjectId };
+    }
+
     this.questions = baseQuestions.map((q, idx) => {
-      const qCopy = {
-        ...q,
-        sessionIndex: idx,
-        sessionNumber: idx + 1
-      };
-
-      // Shuffling options for single/multiple choice
-      if (shouldShuffleOptions && (qCopy.type === 'single_choice' || qCopy.type === 'multiple_choice')) {
-        if (!isOptionOrderDependent(qCopy) && Array.isArray(qCopy.options) && qCopy.options.length > 1) {
-          const optsWithOrig = qCopy.options.map((opt, oIdx) => ({
-            ...opt,
-            origKey: opt.origKey || opt.key || String.fromCharCode(65 + oIdx),
-            id: opt.id || opt.origKey || opt.key || `opt-${oIdx + 1}`
-          }));
-
-          const shuffled = shuffleArray(optsWithOrig);
-          // Assign visual keys A, B, C, D in order of display
-          qCopy.options = shuffled.map((opt, oIdx) => ({
-            ...opt,
-            visualKey: String.fromCharCode(65 + oIdx),
-            displayKey: String.fromCharCode(65 + oIdx)
-          }));
-        } else {
-          // Keep original order, ensure visualKey matches key
-          qCopy.options = (qCopy.options || []).map(opt => ({
-            ...opt,
-            origKey: opt.origKey || opt.key,
-            visualKey: opt.key,
-            displayKey: opt.key
-          }));
-        }
-      } else if (Array.isArray(qCopy.options)) {
-        qCopy.options = qCopy.options.map(opt => ({
-          ...opt,
-          origKey: opt.origKey || opt.key,
-          visualKey: opt.key,
-          displayKey: opt.key
-        }));
+      const qCopy = shuffleQuestionOptions(q, this.random, balanceTracker, shouldShuffleOptions);
+      qCopy.sessionIndex = idx;
+      qCopy.sessionNumber = idx + 1;
+      if (!qCopy.subjectId && activeSubjectId) {
+        qCopy.subjectId = activeSubjectId;
       }
-
-      // Shuffling columns for matching
-      if (qCopy.type === 'matching' && Array.isArray(qCopy.pairs)) {
-        qCopy.pairs = qCopy.pairs.map((p, pIdx) => ({
-          ...p,
-          id: p.id || `pair-${pIdx + 1}`
-        }));
-        const leftItems = qCopy.pairs.map(p => ({ id: p.id, text: p.left }));
-        const rightItems = qCopy.pairs.map(p => ({ id: p.id, text: p.right }));
-        qCopy.sessionColumnA = shuffleArray(leftItems);
-        qCopy.sessionColumnB = shuffleArray(rightItems);
-      }
-
       return qCopy;
     });
 
-    // Setup Timer
+    // 7. Setup Timer
     let durationMinutes = config.timeLimitMinutes;
     if (!durationMinutes) {
       if (config.exerciseId === 'random_50' || this.mode === 'random_50_exam' || ((this.mode === 'exam' || this.instantCheck === false) && (config.isRandom50 || this.questions.length >= 50))) {
@@ -299,7 +483,7 @@ export class QuizEngine {
   }
 
   shuffleArray(arr) {
-    return shuffleArray(arr);
+    return shuffleArray(arr, this.random);
   }
 
   // --- Timer ---
@@ -357,11 +541,13 @@ export class QuizEngine {
   }
 
   // --- Answers & Flagging ---
-  setAnswer(qId, answerValue) {
-    if (this.isSubmitted) return;
+  setAnswer(qId, answerValue, options = {}) {
+    if (this.isSubmitted || this.checkedQuestions.has(qId)) return;
     this.userAnswers[qId] = answerValue;
     this.persistActiveSession();
-    this.notifyStateChanged();
+    if (!options.silent) {
+      this.notifyStateChanged();
+    }
   }
 
   getAnswer(qId) {
@@ -408,13 +594,13 @@ export class QuizEngine {
 
   // --- Instant Check Mode ---
   checkCurrentQuestion() {
-    if (this.isSubmitted) return null;
+    if (this.isSubmitted || !this.instantCheck) return null;
     const q = this.getCurrentQuestion();
-    if (!q) return null;
+    if (!q || !this.hasAnswered(q.id) || this.checkedQuestions.has(q.id)) return null;
 
     this.checkedQuestions.add(q.id);
     const evalResult = this.evaluateQuestion(q, this.userAnswers[q.id]);
-    
+
     if (evalResult.isCorrect) {
       sounds.playCorrect();
       store.recordQuestionResult(q.id, true, q);
@@ -434,34 +620,46 @@ export class QuizEngine {
 
   // --- Evaluation Logic ---
   evaluateQuestion(question, userAnswer) {
-    if (userAnswer === undefined || userAnswer === null || userAnswer === '') {
+    if (
+      userAnswer === undefined ||
+      userAnswer === null ||
+      userAnswer === '' ||
+      (Array.isArray(userAnswer) && userAnswer.length === 0)
+    ) {
       return { isCorrect: false, score: 0, maxScore: 1, unanswered: true, details: null };
     }
 
     switch (question.type) {
       case 'single_choice': {
-        const correctKey = question.correctAnswers
+        const options = question.options || [];
+        const correctKey = (Array.isArray(question.correctAnswers) && question.correctAnswers.length > 0)
           ? question.correctAnswers[0]
-          : ((question.options || []).find(o => o.isCorrect) || {}).origKey || ((question.options || []).find(o => o.isCorrect) || {}).key;
+          : (options.find(o => o.isCorrect) || {}).origKey || (options.find(o => o.isCorrect) || {}).key;
 
-        const selectedOpt = (question.options || []).find(o => o.origKey === userAnswer || o.key === userAnswer);
-        const correctOpt = (question.options || []).find(o => o.origKey === correctKey || o.key === correctKey || o.isCorrect);
+        const normUser = String(userAnswer).toUpperCase();
+        const normCorrect = String(correctKey).toUpperCase();
 
-        const isCorrect = String(userAnswer).toUpperCase() === String(correctKey).toUpperCase();
+        const selectedOpt = options.find(o => String(o.origKey || o.key).toUpperCase() === normUser);
+        const correctOpt = options.find(o => String(o.origKey || o.key).toUpperCase() === normCorrect || o.isCorrect);
+
+        const isCorrect = normUser === normCorrect;
         return {
           isCorrect,
           score: isCorrect ? 1 : 0,
           maxScore: 1,
           correctAnswers: [correctKey],
           userAnswer,
-          correctVisualKey: correctOpt ? (correctOpt.visualKey || correctOpt.displayKey || correctOpt.key) : correctKey,
-          userVisualKey: selectedOpt ? (selectedOpt.visualKey || selectedOpt.displayKey || selectedOpt.key) : userAnswer,
+          correctVisualKey: correctOpt ? (correctOpt.visualKey || correctOpt.key) : correctKey,
+          userVisualKey: selectedOpt ? (selectedOpt.visualKey || selectedOpt.key) : userAnswer,
           explanation: question.explanation || ''
         };
       }
 
       case 'multiple_choice': {
-        const correctKeys = question.correctAnswers || (question.options || []).filter(o => o.isCorrect).map(o => o.origKey || o.key);
+        const options = question.options || [];
+        const correctKeys = (Array.isArray(question.correctAnswers) && question.correctAnswers.length > 0)
+          ? question.correctAnswers
+          : options.filter(o => o.isCorrect).map(o => o.origKey || o.key);
         const correctSet = new Set(correctKeys.map(k => String(k).toUpperCase()));
         const userSet = new Set((Array.isArray(userAnswer) ? userAnswer : [userAnswer]).map(k => String(k).toUpperCase()));
 
@@ -471,12 +669,21 @@ export class QuizEngine {
         });
 
         const isExact = (userSet.size === correctSet.size) && (matched === correctSet.size);
+        const correctVisualKeys = options
+          .filter(o => o.isCorrect || correctSet.has(String(o.origKey || o.key).toUpperCase()))
+          .map(o => o.visualKey || o.key);
+        const userVisualKeys = options
+          .filter(o => userSet.has(String(o.origKey || o.key).toUpperCase()))
+          .map(o => o.visualKey || o.key);
+
         return {
           isCorrect: isExact,
           score: isExact ? 1 : 0,
           maxScore: 1,
           correctAnswers: Array.from(correctSet),
+          correctVisualKeys: correctVisualKeys.length > 0 ? correctVisualKeys : Array.from(correctSet),
           userAnswer: Array.from(userSet),
+          userVisualKeys,
           explanation: question.explanation || ''
         };
       }
@@ -493,12 +700,11 @@ export class QuizEngine {
             ? (userAnswer[bId] || '')
             : (typeof userAnswer === 'string' && bIdx === 0 ? userAnswer : '');
 
-          const normUser = String(uVal || '').trim().replace(/\s+/g, ' ').toLowerCase();
-
+          const normUser = normalizeTextAnswer(uVal);
           const accepted = Array.isArray(b.acceptedAnswers)
             ? b.acceptedAnswers
             : [String(b.acceptedAnswer || '')];
-          const normAccepted = accepted.map(a => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase());
+          const normAccepted = accepted.map(normalizeTextAnswer);
 
           const isItemCorrect = normUser !== '' && normAccepted.includes(normUser);
           if (isItemCorrect) correctCount++;
@@ -506,6 +712,7 @@ export class QuizEngine {
           blankResults.push({
             id: bId,
             order: b.order || bIdx + 1,
+            label: b.label || '',
             userAnswer: uVal,
             acceptedAnswers: accepted,
             isCorrect: isItemCorrect
@@ -537,7 +744,7 @@ export class QuizEngine {
           const isItemCorrect = uRightId === pairId;
           if (isItemCorrect) correctCount++;
 
-          const chosenRight = pairs.find(item => item.id === uRightId);
+          const chosenRight = pairs.find((item, idx) => (item.id || `pair-${idx + 1}`) === uRightId);
           pairResults.push({
             id: pairId,
             left: p.left,
@@ -562,9 +769,14 @@ export class QuizEngine {
       case 'table_completion': {
         const rows = question.rows || [];
         const inputCells = [];
-        rows.forEach(r => {
-          (r || []).forEach(cell => {
-            if (cell && cell.isInput) inputCells.push(cell);
+        rows.forEach((r, rIdx) => {
+          (r || []).forEach((cell, cIdx) => {
+            if (cell && cell.isInput) {
+              inputCells.push({
+                ...cell,
+                id: cell.id || `cell-${rIdx + 1}-${cIdx + 1}`
+              });
+            }
           });
         });
 
@@ -575,18 +787,19 @@ export class QuizEngine {
         inputCells.forEach((c, cIdx) => {
           const cId = c.id || `cell-${cIdx + 1}`;
           const uVal = (typeof userAnswer === 'object' && userAnswer !== null) ? (userAnswer[cId] || '') : '';
-          const normUser = String(uVal || '').trim().replace(/\s+/g, ' ').toLowerCase();
+          const normUser = normalizeTextAnswer(uVal);
 
           const accepted = Array.isArray(c.acceptedAnswers)
             ? c.acceptedAnswers
             : [String(c.acceptedAnswer || '')];
-          const normAccepted = accepted.map(a => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase());
+          const normAccepted = accepted.map(normalizeTextAnswer);
 
           const isItemCorrect = normUser !== '' && normAccepted.includes(normUser);
           if (isItemCorrect) correctCount++;
 
           cellResults.push({
             id: cId,
+            placeholder: c.placeholder || cId,
             userAnswer: uVal,
             acceptedAnswers: accepted,
             isCorrect: isItemCorrect
@@ -613,7 +826,7 @@ export class QuizEngine {
 
         items.forEach(it => {
           const uAns = (userAnswer && typeof userAnswer === 'object') ? userAnswer[it.order] : null;
-          const isItemCorrect = uAns && (String(uAns).toLowerCase().trim() === String(it.correctAnswer).toLowerCase().trim());
+          const isItemCorrect = uAns && (normalizeTextAnswer(uAns) === normalizeTextAnswer(it.correctAnswer));
           if (isItemCorrect) correctItems++;
           itemResults.push({
             order: it.order,
@@ -644,7 +857,7 @@ export class QuizEngine {
         pairs.forEach((p, idx) => {
           const targetId = p.id || `pair-${idx + 1}`;
           const uAns = (userAnswer && typeof userAnswer === 'object') ? userAnswer[targetId] : null;
-          const isPairCorrect = uAns && (String(uAns).trim().toLowerCase() === String(p.correctAnswer).trim().toLowerCase());
+          const isPairCorrect = uAns && (normalizeTextAnswer(uAns) === normalizeTextAnswer(p.correctAnswer));
           if (isPairCorrect) correctPairs++;
           pairResults.push({
             id: targetId,
@@ -674,8 +887,8 @@ export class QuizEngine {
 
         columns.forEach(col => {
           const colItems = (userAnswer && typeof userAnswer === 'object' && Array.isArray(userAnswer[col.id])) ? userAnswer[col.id] : [];
-          const userItems = new Set(colItems.map(s => String(s).trim().toLowerCase()));
-          const correctItems = new Set((col.correctItems || []).map(s => String(s).trim().toLowerCase()));
+          const userItems = new Set(colItems.map(normalizeTextAnswer));
+          const correctItems = new Set((col.correctItems || []).map(normalizeTextAnswer));
 
           let matched = 0;
           userItems.forEach(it => {
@@ -726,9 +939,9 @@ export class QuizEngine {
     // Clear active session once submitted
     store.clearActiveSession();
 
-    // Save each answered wrong/correct question into Store
+    // Save each answered wrong/correct question into Store (avoid duplicate record if already checked)
     summary.results.forEach(res => {
-      if (res.isAnswered) {
+      if (res.isAnswered && !this.checkedQuestions.has(res.question.id)) {
         store.recordQuestionResult(res.question.id, res.isCorrect, res.question);
       }
     });

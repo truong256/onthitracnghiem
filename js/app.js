@@ -3,24 +3,40 @@
  */
 import { store } from './store.js';
 import { sounds } from './audio.js';
-import { QuizEngine } from './quizEngine.js';
+import { QuizEngine, escapeHtml, normalizeTextAnswer } from './quizEngine.js';
 import { DragDropEngine } from './dragDropEngine.js';
 import { AdminEngine } from './adminEngine.js';
 import { StatsEngine } from './statsEngine.js';
+import {
+  isHistoryPartyQuiz,
+  applyHistoryPartyQuizScope,
+  renderHistoryPartyChoiceQuestion
+} from './components/historyPartyAnswerRenderer.js';
 
-export function escapeHtml(str) {
-  if (str === null || str === undefined) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
+export { escapeHtml };
 
-class App {
+const DEFAULT_INSTRUCTION_NOTES = {
+  multiple_choice: 'Sinh viên chọn 2 hoặc nhiều phương án đúng',
+  single_choice: 'Chọn 1 phương án đúng nhất (A, B, C hoặc D)',
+  fill_blank: 'Điền từ hoặc cụm từ thích hợp vào ô trống',
+  matching: 'Nối nội dung ở Cột A với đáp án tương ứng ở Cột B',
+  table_completion: 'Nhập câu trả lời chính xác vào các ô trống trong bảng',
+  true_false_group: 'Đánh giá Đúng hoặc Sai cho từng nhận định'
+};
+
+const EXERCISE_BADGE_CLASSES = [
+  'ex-badge-bai1',
+  'ex-badge-bai2',
+  'ex-badge-bai3',
+  'ex-badge-bai4',
+  'ex-badge-bai5',
+  'ex-badge-bai6'
+];
+
+export class App {
   constructor() {
     this.currentScreen = 'home';
+    this.isSubjectSelected = false; // Show Subject / Topic chooser first on entry
     this.selectedExerciseId = 'bai-1';
     this.selectedMode = 'all';
     this.quizEngine = null;
@@ -37,6 +53,9 @@ class App {
     this.bindDOM();
     this.initEngines();
     this.renderHome();
+    if (this.adminEngine && this.adminEngine.container) {
+      this.adminEngine.render();
+    }
     this.setupEventListeners();
 
     // Check for active unsubmitted session and restore
@@ -63,12 +82,25 @@ class App {
 
     // Header & Global
     this.topSubmitBtn = document.getElementById('btn-top-submit');
+    this.btnGotoSubjects = document.getElementById('btn-goto-subjects');
     this.btnGotoHome = document.getElementById('btn-goto-home');
     this.btnGotoAdmin = document.getElementById('btn-goto-admin');
     this.digitalClockEl = document.getElementById('digital-lcd-clock');
     this.digitalClockDigits = document.getElementById('digital-clock-digits');
 
+    // Subject Selection & Home Views
+    this.subjectsSelectorView = document.getElementById('subjects-selector-view');
+    this.subjectsListGrid = document.getElementById('subjects-list-grid');
+    this.subjectExercisesView = document.getElementById('subject-exercises-view');
+    this.activeSubjectBadge = document.getElementById('active-subject-badge');
+    this.activeSubjectTitle = document.getElementById('active-subject-title');
+    this.activeSubjectDesc = document.getElementById('active-subject-desc');
+    this.btnChangeSubject = document.getElementById('btn-change-subject');
+
     // Quiz Elements
+    this.progressTextEl = document.getElementById('quiz-progress-text');
+    this.progressFillEl = document.getElementById('quiz-progress-fill');
+    this.answeredBadgeEl = document.getElementById('quiz-answered-badge');
     this.currentQNumEl = document.getElementById('current-q-number');
     this.currentQTextEl = document.getElementById('current-q-text');
     this.flagReviewContainer = document.getElementById('flag-review-container');
@@ -90,22 +122,17 @@ class App {
   }
 
   initEngines() {
-    // Quiz Engine
     this.quizEngine = new QuizEngine({
       onStateChanged: (state) => this.onQuizStateChanged(state),
       onTimerTick: (formattedTime, secondsLeft) => this.onTimerTick(formattedTime, secondsLeft),
       onQuizFinished: (summary) => this.onQuizFinished(summary)
     });
 
-    // Admin CMS Engine
     this.adminEngine = new AdminEngine(
       document.getElementById('admin-cms-mount'),
-      () => {
-        this.renderHome();
-      }
+      () => this.renderHome()
     );
 
-    // Stats & Presence Engine
     this.statsEngine = new StatsEngine();
     this.statsEngine.init().catch((err) => {
       console.warn('StatsEngine initialization notice:', err);
@@ -115,22 +142,17 @@ class App {
   switchScreen(screenName) {
     this.currentScreen = screenName;
     Object.keys(this.screens).forEach(key => {
-      if (key === screenName) {
-        this.screens[key].classList.add('active');
-      } else {
-        this.screens[key].classList.remove('active');
+      if (this.screens[key]) {
+        this.screens[key].classList.toggle('active', key === screenName);
       }
     });
 
-    // Adjust top bar controls & clean white background based on screen
-    if (screenName === 'quiz') {
-      document.body.classList.add('quiz-mode');
-      this.topSubmitBtn.style.display = 'flex';
-      this.digitalClockEl.style.display = 'flex';
-    } else {
-      document.body.classList.remove('quiz-mode');
-      this.topSubmitBtn.style.display = 'none';
-      this.digitalClockEl.style.display = 'none';
+    const isQuiz = screenName === 'quiz';
+    document.body.classList.toggle('quiz-mode', isQuiz);
+    if (this.topSubmitBtn) this.topSubmitBtn.style.display = isQuiz ? 'flex' : 'none';
+    if (this.digitalClockEl) this.digitalClockEl.style.display = isQuiz ? 'flex' : 'none';
+    if (!isQuiz) {
+      applyHistoryPartyQuizScope([this.screens?.quiz, this.quizAnswersContainer], false);
     }
 
     if (screenName === 'admin') {
@@ -139,7 +161,6 @@ class App {
       this.renderHome();
     }
 
-    // Sync active screen to presence engine (takingQuiz tracking)
     if (this.statsEngine) {
       this.statsEngine.setScreen(screenName);
     }
@@ -147,35 +168,148 @@ class App {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  selectSubject(subjectId) {
+    const subj = store.setCurrentSubject(subjectId);
+    this.isSubjectSelected = true;
+    const exercises = subj.exercises || [];
+    if (exercises.length > 0) {
+      this.selectedExerciseId = exercises[0].id;
+    }
+    sounds.playClick();
+    this.renderHome();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  openSubjectChooser() {
+    this.isSubjectSelected = false;
+    sounds.playClick();
+    if (this.currentScreen !== 'home') {
+      this.switchScreen('home');
+    } else {
+      this.renderHome();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  renderSubjectsGrid() {
+    if (!this.subjectsListGrid) return;
+    this.subjectsListGrid.innerHTML = '';
+    const subjects = store.getSubjects();
+    const currentSubj = store.getCurrentSubject();
+
+    subjects.forEach((subj) => {
+      const card = document.createElement('div');
+      const isCurrent = currentSubj && currentSubj.id === subj.id;
+      card.className = `exercise-card subject-card${subj.isPrimary ? ' card-random-50 is-primary-subject' : ''}${isCurrent ? ' is-active-subject' : ''}`;
+
+      card.innerHTML = `
+        <div>
+          <div class="subject-card-top">
+            <div class="ex-card-avatar-pill ${subj.isPrimary ? 'ex-avatar-random50' : ''}">${escapeHtml(subj.icon || '📘')}</div>
+            <span class="subject-code-pill">${escapeHtml(subj.code || 'MÔN HỌC')}</span>
+          </div>
+          <span class="ex-badge-tag ${escapeHtml(subj.badgeClass || 'ex-badge-bai1')}">${escapeHtml(subj.badge || 'CHỦ ĐỀ ÔN TẬP')}</span>
+          <h3 class="ex-card-title">${escapeHtml(subj.title)}</h3>
+          <p class="ex-card-desc">${escapeHtml(subj.description)}</p>
+        </div>
+        <div>
+          <div class="ex-meta-info">
+            <span>📚 ${subj.exerciseCount} bài học</span>
+            <span>📝 ${subj.questionCount} câu hỏi</span>
+            <span>${subj.wrongCount > 0 ? `⚠️ ${subj.wrongCount} câu sai` : '✅ Sẵn sàng'}</span>
+          </div>
+          <button class="ex-action-btn ${subj.isPrimary ? 'btn-start-random50-practice' : ''} btn-select-subject" data-subject-id="${escapeHtml(subj.id)}">
+            Vào Ôn Luyện Chủ Đề Này ➔
+          </button>
+        </div>
+      `;
+
+      card.querySelector('.btn-select-subject').addEventListener('click', () => {
+        this.selectSubject(subj.id);
+      });
+
+      this.subjectsListGrid.appendChild(card);
+    });
+  }
+
   // --- Home Screen Rendering ---
   renderHome() {
     if (this.statsEngine) {
       this.statsEngine.updateUI();
     }
-    const exercises = store.getExercises();
-    const wrongItems = store.getWrongQuestions();
-    const totalWrong = wrongItems.length;
 
-    // Calculate total questions
-    let totalQuestions = 0;
-    exercises.forEach(ex => totalQuestions += ex.questions.length);
+    // 1. Render Subject / Topic Selection Grid
+    this.renderSubjectsGrid();
+
+    if (this.subjectsSelectorView && this.subjectExercisesView) {
+      this.subjectsSelectorView.style.display = this.isSubjectSelected ? 'none' : 'flex';
+      this.subjectExercisesView.style.display = this.isSubjectSelected ? 'flex' : 'none';
+    }
+
+    // 2. Render Active Subject Banner & Exercises Grid
+    const currentSubject = store.getCurrentSubject();
+    const exercises = store.getExercises();
+    const subjectQuestionIds = new Set();
+    exercises.forEach(ex => (ex.questions || []).forEach(q => subjectQuestionIds.add(q.id)));
+    const totalWrong = store.getWrongQuestions().filter(w => subjectQuestionIds.has(w.id)).length;
+    const totalQuestions = exercises.reduce((sum, ex) => sum + (ex.questions ? ex.questions.length : 0), 0);
+
+    if (currentSubject) {
+      if (this.activeSubjectBadge) {
+        this.activeSubjectBadge.textContent = `${currentSubject.icon || '📘'} CHỦ ĐỀ: ${currentSubject.code || currentSubject.title} (${exercises.length} bài • ${totalQuestions} câu hỏi)`;
+      }
+      if (this.activeSubjectTitle) {
+        this.activeSubjectTitle.textContent = currentSubject.title;
+      }
+      if (this.activeSubjectDesc) {
+        this.activeSubjectDesc.textContent = currentSubject.description;
+      }
+    }
 
     const grid = document.getElementById('exercises-list-grid');
+    if (!grid) return;
     grid.innerHTML = '';
+
+    if (exercises.length === 0) {
+      const emptyCard = document.createElement('div');
+      emptyCard.className = 'exercise-card';
+      emptyCard.innerHTML = `
+        <div>
+          <div class="ex-card-avatar-pill">${escapeHtml(currentSubject ? currentSubject.icon : '📘')}</div>
+          <span class="ex-badge-tag ex-badge-bai3">CHƯA CÓ CÂU HỎI</span>
+          <h3 class="ex-card-title">${escapeHtml(currentSubject ? currentSubject.title : 'CHỦ ĐỀ ÔN LUYỆN')}</h3>
+          <p class="ex-card-desc">Chủ đề này hiện chưa có bài học hoặc câu hỏi nào. Bạn có thể vào mục Quản trị để thêm bài học và tạo câu hỏi mới.</p>
+        </div>
+        <div>
+          <div class="ex-meta-info">
+            <span>0 bài học</span>
+            <span>0 câu hỏi</span>
+            <span>Sẵn sàng tạo mới</span>
+          </div>
+          <button class="ex-action-btn btn-goto-admin-from-empty">
+            ⚙️ Vào Quản Trị Thêm Bài Học &amp; Câu Hỏi
+          </button>
+        </div>
+      `;
+      emptyCard.querySelector('.btn-goto-admin-from-empty').addEventListener('click', () => {
+        this.switchScreen('admin');
+      });
+      grid.appendChild(emptyCard);
+      return;
+    }
 
     // Exercise Cards
     exercises.forEach((ex, idx) => {
       const card = document.createElement('div');
       card.className = 'exercise-card';
+      const tagClass = EXERCISE_BADGE_CLASSES[idx] || 'ex-badge-bai1';
 
-      const badgeClasses = ['ex-badge-bai1', 'ex-badge-bai2', 'ex-badge-bai3', 'ex-badge-bai4', 'ex-badge-bai5', 'ex-badge-bai6'];
-      const tagClass = badgeClasses[idx] || 'ex-badge-bai1';
       card.innerHTML = `
         <div>
           <div class="ex-card-avatar-pill">${idx + 1}</div>
           <span class="ex-badge-tag ${tagClass}">Bài Học ${idx + 1}</span>
-          <h3 class="ex-card-title">${ex.title}</h3>
-          <p class="ex-card-desc">${ex.description}</p>
+          <h3 class="ex-card-title">${escapeHtml(ex.title)}</h3>
+          <p class="ex-card-desc">${escapeHtml(ex.description)}</p>
         </div>
         <div>
           <div class="ex-meta-info">
@@ -183,7 +317,7 @@ class App {
             <span>15-45 phút</span>
             <span>Đa dạng câu hỏi</span>
           </div>
-          <button class="ex-action-btn btn-start-ex" data-id="${ex.id}">
+          <button class="ex-action-btn btn-start-ex" data-id="${escapeHtml(ex.id)}">
             Bắt Đầu Ôn Luyện
           </button>
         </div>
@@ -325,11 +459,7 @@ class App {
     if (defaultMode) {
       this.selectedMode = defaultMode;
       document.querySelectorAll('.mode-option-card').forEach(c => {
-        if (c.dataset.mode === defaultMode) {
-          c.classList.add('selected');
-        } else {
-          c.classList.remove('selected');
-        }
+        c.classList.toggle('selected', c.dataset.mode === defaultMode);
       });
       const chkShuffleQ = document.getElementById('cfg-shuffle-questions');
       const chkShuffleOpt = document.getElementById('cfg-shuffle-options');
@@ -357,11 +487,48 @@ class App {
 
   // --- Quiz Screen Rendering & Handlers ---
   onTimerTick(formattedTime, secondsLeft) {
-    this.digitalClockDigits.textContent = formattedTime;
-    if (secondsLeft <= 120 && secondsLeft > 0) {
-      this.digitalClockEl.classList.add('warning');
-    } else {
-      this.digitalClockEl.classList.remove('warning');
+    if (this.digitalClockDigits) this.digitalClockDigits.textContent = formattedTime;
+    if (this.digitalClockEl) {
+      this.digitalClockEl.classList.toggle('warning', secondsLeft <= 120 && secondsLeft > 0);
+    }
+  }
+
+  /**
+   * Updates progress bar, instant-check button state, and active pagination bubble without
+   * wiping and recreating the answers container (used on silent text input updates).
+   */
+  updateProgressAndActionState(questions, currentQuestion, instantCheck, isSubmitted, checkedQuestions) {
+    const totalQ = questions.length;
+    const answeredCount = questions.filter(q => this.quizEngine.hasAnswered(q.id)).length;
+    const percentProgress = totalQ > 0 ? Math.round((answeredCount / totalQ) * 100) : 0;
+
+    if (this.progressTextEl) this.progressTextEl.textContent = `Tiến độ làm bài: ${answeredCount} / ${totalQ} câu (${percentProgress}%)`;
+    if (this.progressFillEl) this.progressFillEl.style.width = `${percentProgress}%`;
+    if (this.answeredBadgeEl) this.answeredBadgeEl.textContent = `Đã trả lời: ${answeredCount} câu`;
+
+    if (this.btnCheckInstant) {
+      if (instantCheck && !isSubmitted) {
+        this.btnCheckInstant.style.display = 'block';
+        const isChecked = checkedQuestions.includes(currentQuestion.id);
+        if (isChecked) {
+          this.btnCheckInstant.textContent = 'Đã kiểm tra';
+          this.btnCheckInstant.disabled = true;
+          this.btnCheckInstant.style.opacity = '0.7';
+        } else {
+          this.btnCheckInstant.textContent = 'Kiểm tra đáp án';
+          this.btnCheckInstant.disabled = !this.quizEngine.hasAnswered(currentQuestion.id);
+          this.btnCheckInstant.style.opacity = '1';
+        }
+      } else {
+        this.btnCheckInstant.style.display = 'none';
+      }
+    }
+
+    if (this.paginationBubblesList) {
+      const activeBubble = this.paginationBubblesList.querySelector('.q-bubble.active');
+      if (activeBubble) {
+        activeBubble.classList.toggle('answered', this.quizEngine.hasAnswered(currentQuestion.id));
+      }
     }
   }
 
@@ -369,87 +536,63 @@ class App {
     const q = state.currentQuestion;
     if (!q) return;
 
-    // 0. Update Quiz Progress Bar
-    const totalQ = state.questions.length;
-    const answeredCount = state.questions.filter(question => this.quizEngine.hasAnswered(question.id)).length;
-    const percentProgress = totalQ > 0 ? Math.round((answeredCount / totalQ) * 100) : 0;
-    const progressTextEl = document.getElementById('quiz-progress-text');
-    const progressFillEl = document.getElementById('quiz-progress-fill');
-    const answeredBadgeEl = document.getElementById('quiz-answered-badge');
+    // 1. Update Progress Bar & Instant Check Button
+    this.updateProgressAndActionState(
+      state.questions,
+      q,
+      state.instantCheck,
+      state.isSubmitted,
+      state.checkedQuestions
+    );
 
-    if (progressTextEl) progressTextEl.textContent = `Tiến độ làm bài: ${answeredCount} / ${totalQ} câu (${percentProgress}%)`;
-    if (progressFillEl) progressFillEl.style.width = `${percentProgress}%`;
-    if (answeredBadgeEl) answeredBadgeEl.textContent = `Đã trả lời: ${answeredCount} câu`;
-
-    // 1. Update Top Banner / Exercise info
+    // 2. Update Bottom Banner / Exercise info
     const isExam = state.instantCheck === false;
+    const isHistorySubject = isHistoryPartyQuiz({
+      state,
+      question: q,
+      currentSubjectId: store.currentSubjectId
+    });
+    const isReqAnalysisSubject = (
+      q.subjectId === 'phan-tich-quan-ly-yeu-cau' ||
+      (state.exercise && state.exercise.subjectId === 'phan-tich-quan-ly-yeu-cau') ||
+      (typeof q.id === 'string' && q.id.startsWith('ptqlyc-')) ||
+      store.currentSubjectId === 'phan-tich-quan-ly-yeu-cau'
+    );
     this.bottomBannerTitle.textContent = state.exercise ? state.exercise.title : 'KIỂM TRA 15 PHÚT';
-    this.bottomBannerSub.textContent = isExam ? 'Chế độ thi thử có tính giờ' : 'Chủ nghĩa xã hội khoa học';
+    this.bottomBannerSub.textContent = isHistorySubject
+      ? 'Môn: Lịch sử Đảng Cộng sản Việt Nam'
+      : (isReqAnalysisSubject
+        ? 'Môn: Phân tích và quản lý yêu cầu'
+        : (isExam ? 'Chế độ thi thử có tính giờ' : 'Chủ nghĩa xã hội khoa học'));
 
-    // 2. Update Question Header
+    // 3. Update Question Header
     this.currentQNumEl.textContent = `Câu ${q.sessionNumber || (state.currentIndex + 1)}:`;
-    const cleanContent = q.content.replace(/^câu\s+\d+[:.]?\s*/i, '');
-    this.currentQTextEl.textContent = cleanContent;
+    this.currentQTextEl.textContent = (q.content || '').replace(/^câu\s+\d+[:.]?\s*/i, '');
 
     // Flag checkbox
     const isFlagged = state.flaggedQuestions.includes(q.id);
     this.flagCheckbox.checked = isFlagged;
-    if (isFlagged) {
-      this.flagReviewContainer.classList.add('flagged');
-    } else {
-      this.flagReviewContainer.classList.remove('flagged');
-    }
+    this.flagReviewContainer.classList.toggle('flagged', isFlagged);
 
     // Instruction Badge
-    let noteText = q.instructionNote || '';
-    if (!noteText) {
-      if (q.type === 'multiple_choice') noteText = 'Sinh viên chọn 2 hoặc nhiều phương án đúng';
-      else if (q.type === 'single_choice') noteText = 'Chọn 1 phương án đúng nhất (A, B, C hoặc D)';
-      else if (q.type === 'fill_blank') noteText = 'Điền từ hoặc cụm từ thích hợp vào ô trống';
-      else if (q.type === 'matching') noteText = 'Nối nội dung ở Cột A với đáp án tương ứng ở Cột B';
-      else if (q.type === 'table_completion') noteText = 'Nhập câu trả lời chính xác vào các ô trống trong bảng';
-      else if (q.type === 'true_false_group') noteText = 'Đánh giá Đúng hoặc Sai cho từng nhận định';
-    }
-    if (noteText) {
-      this.instructionBadgeContainer.innerHTML = `
-        <div class="instruction-badge">
-          <span class="instruction-badge-icon">i</span>
-          <span>${escapeHtml(noteText)}</span>
-        </div>
-      `;
-    } else {
-      this.instructionBadgeContainer.innerHTML = '';
-    }
+    const defaultNote = (q.type === 'true_false_group' && q.inputMode === 'text')
+      ? 'Điền chữ Đúng hoặc Sai (có dấu tiếng Việt) cho từng phát biểu'
+      : (DEFAULT_INSTRUCTION_NOTES[q.type] || '');
+    const noteText = q.instructionNote || defaultNote;
+    this.instructionBadgeContainer.innerHTML = noteText ? `
+      <div class="instruction-badge">
+        <span class="instruction-badge-icon">i</span>
+        <span>${escapeHtml(noteText)}</span>
+      </div>
+    ` : '';
 
-    // 3. Render Answers area based on Type
+    // 4. Render Answers area based on Type
     this.renderQuestionAnswers(q, state);
-
-    // 4. Update Instant Check Button
-    if (state.instantCheck && !state.isSubmitted) {
-      this.btnCheckInstant.style.display = 'block';
-      const isChecked = state.checkedQuestions.includes(q.id);
-      if (isChecked) {
-        this.btnCheckInstant.textContent = 'Đã kiểm tra';
-        this.btnCheckInstant.disabled = true;
-        this.btnCheckInstant.style.opacity = '0.7';
-      } else {
-        this.btnCheckInstant.textContent = 'Kiểm tra đáp án';
-        this.btnCheckInstant.disabled = !this.quizEngine.hasAnswered(q.id);
-        this.btnCheckInstant.style.opacity = '1';
-      }
-    } else {
-      this.btnCheckInstant.style.display = 'none';
-    }
 
     // 5. Update Navigation Buttons
     this.btnPrevQ.disabled = state.currentIndex === 0;
     this.btnPrevQ.style.opacity = state.currentIndex === 0 ? '0.5' : '1';
-
-    if (state.currentIndex === state.questions.length - 1) {
-      this.btnNextQ.textContent = 'Nộp bài';
-    } else {
-      this.btnNextQ.textContent = 'Câu hỏi tiếp theo';
-    }
+    this.btnNextQ.textContent = state.currentIndex === state.questions.length - 1 ? 'Nộp bài' : 'Câu hỏi tiếp theo';
 
     // 6. Update Pagination Number Bubbles
     this.renderPaginationBubbles(state);
@@ -469,150 +612,107 @@ class App {
     this.quizAnswersContainer.appendChild(box);
   }
 
-  renderQuestionAnswers(question, state) {
-    this.quizAnswersContainer.innerHTML = '';
-    const userAnswer = state.userAnswers[question.id];
-    const isChecked = state.checkedQuestions.includes(question.id) || state.isSubmitted;
+  renderEvaluationSummary(isCorrect, correctHtml, wrongHtml, explanation) {
+    const banner = document.createElement('div');
+    banner.className = `mc-eval-banner ${isCorrect ? 'correct' : 'wrong'}`;
+    banner.innerHTML = `<span>${isCorrect ? correctHtml : wrongHtml}</span>`;
+    this.quizAnswersContainer.appendChild(banner);
 
-    // Evaluate if checked
-    let evalRes = null;
-    if (isChecked) {
-      evalRes = this.quizEngine.evaluateQuestion(question, userAnswer);
+    if (explanation) {
+      this.renderExplanationBox(explanation);
     }
+  }
 
-    if (question.type === 'single_choice') {
-      const grid = document.createElement('div');
-      grid.className = 'options-grid-container';
+  /**
+   * Unified renderer for single_choice and multiple_choice questions.
+   * Preserves origKey for answer storage/evaluation and visualKey for display.
+   */
+  renderChoiceQuestion(question, state, userAnswer, isChecked, evalRes) {
+    const isMultiple = question.type === 'multiple_choice';
+    const grid = document.createElement('div');
+    grid.className = 'options-grid-container';
 
-      (question.options || []).forEach(opt => {
-        const optKey = opt.origKey || opt.key;
-        const isSelected = userAnswer === optKey;
-        
-        const optionRow = document.createElement('div');
-        optionRow.className = 'answer-option-row';
+    const userSelectedKeys = isMultiple
+      ? (Array.isArray(userAnswer) ? userAnswer : (userAnswer ? [userAnswer] : []))
+      : (userAnswer ? [userAnswer] : []);
 
-        const keyLabel = document.createElement('span');
-        keyLabel.className = 'option-key-label';
-        keyLabel.textContent = opt.visualKey || opt.displayKey || opt.key;
+    const correctSet = new Set(
+      ((evalRes && evalRes.correctAnswers) || question.correctAnswers || [])
+        .map(k => String(k).toUpperCase())
+    );
 
-        const card = document.createElement('div');
-        card.className = `answer-card ${isSelected ? 'selected' : ''}`;
+    (question.options || []).forEach(opt => {
+      const optKey = opt.origKey || opt.key;
+      const isSelected = isMultiple
+        ? userSelectedKeys.includes(optKey)
+        : userAnswer === optKey;
 
-        // Color coding if evaluated
-        if (isChecked && evalRes) {
-          const isCorrectOpt = Boolean(opt.isCorrect || (evalRes.correctAnswers && evalRes.correctAnswers.includes(optKey)));
-          if (isCorrectOpt) {
-            card.classList.add('eval-correct');
-          } else if (isSelected && !isCorrectOpt) {
-            card.classList.add('eval-wrong');
-          }
-        }
+      const optionRow = document.createElement('div');
+      optionRow.className = 'answer-option-row';
 
-        let feedbackBadge = '';
-        if (isChecked && evalRes) {
-          const isCorrectOpt = Boolean(opt.isCorrect || (evalRes.correctAnswers && evalRes.correctAnswers.includes(optKey)));
-          if (isCorrectOpt) {
-            feedbackBadge = '<span style="margin-left: auto; font-size: 12px; font-weight: 700; color: #16a34a; white-space: nowrap;">✓ Đáp án đúng</span>';
-          } else if (isSelected) {
-            feedbackBadge = '<span style="margin-left: auto; font-size: 12px; font-weight: 700; color: #dc2626; white-space: nowrap;">✗ Lựa chọn sai</span>';
-          }
-        }
+      const keyLabel = document.createElement('span');
+      keyLabel.className = 'option-key-label';
+      keyLabel.textContent = opt.visualKey || opt.key;
 
-        card.innerHTML = `
-          <span class="option-input-indicator"></span>
-          <span class="option-content-text">${escapeHtml(opt.content)}</span>
-          ${feedbackBadge}
-        `;
+      const card = document.createElement('div');
+      card.className = `answer-card${isMultiple ? ' multiple' : ''}${isSelected ? ' selected' : ''}`;
 
-        card.addEventListener('click', () => {
-          if (state.isSubmitted || isChecked) return;
-          this.quizEngine.setAnswer(question.id, optKey);
-          sounds.playClick();
-        });
-
-        optionRow.appendChild(keyLabel);
-        optionRow.appendChild(card);
-        grid.appendChild(optionRow);
-      });
-
-      this.quizAnswersContainer.appendChild(grid);
-
-      if (isChecked && question.explanation) {
-        this.renderExplanationBox(question.explanation);
-      }
-
-    } else if (question.type === 'multiple_choice') {
-      const grid = document.createElement('div');
-      grid.className = 'options-grid-container';
-
-      const userSelectedKeys = Array.isArray(userAnswer) ? userAnswer : (userAnswer ? [userAnswer] : []);
-
-      (question.options || []).forEach(opt => {
-        const optKey = opt.origKey || opt.key;
-        const isSelected = userSelectedKeys.includes(optKey);
-        
-        const optionRow = document.createElement('div');
-        optionRow.className = 'answer-option-row';
-
-        const keyLabel = document.createElement('span');
-        keyLabel.className = 'option-key-label';
-        keyLabel.textContent = opt.visualKey || opt.displayKey || opt.key;
-
-        const card = document.createElement('div');
-        card.className = `answer-card multiple ${isSelected ? 'selected' : ''}`;
-
-        // Color coding if evaluated
-        if (isChecked && evalRes) {
-          const isCorrectOpt = Boolean(opt.isCorrect || (evalRes.correctAnswers && evalRes.correctAnswers.includes(optKey)));
+      let feedbackBadge = '';
+      if (isChecked && evalRes) {
+        const isCorrectOpt = Boolean(opt.isCorrect || correctSet.has(String(optKey).toUpperCase()));
+        if (isMultiple) {
           if (isCorrectOpt && isSelected) {
             card.classList.add('eval-correct');
+            feedbackBadge = '<span class="option-feedback-tag correct">✓ Chọn đúng</span>';
           } else if (!isCorrectOpt && isSelected) {
             card.classList.add('eval-wrong');
+            feedbackBadge = '<span class="option-feedback-tag wrong">✗ Chọn sai</span>';
           } else if (isCorrectOpt && !isSelected) {
             card.classList.add('eval-missed');
+            feedbackBadge = '<span class="option-feedback-tag missed">✓ Đáp án đúng bị bỏ sót</span>';
+          }
+        } else {
+          if (isCorrectOpt) {
+            card.classList.add('eval-correct');
+            feedbackBadge = '<span class="option-feedback-tag correct">✓ Đáp án đúng</span>';
+          } else if (isSelected) {
+            card.classList.add('eval-wrong');
+            feedbackBadge = '<span class="option-feedback-tag wrong">✗ Lựa chọn sai</span>';
           }
         }
+      }
 
-        let extraTag = '';
-        if (isChecked && evalRes) {
-          const isCorrectOpt = Boolean(opt.isCorrect || (evalRes.correctAnswers && evalRes.correctAnswers.includes(optKey)));
-          if (isCorrectOpt && isSelected) {
-            extraTag = '<span style="margin-left: auto; font-size: 12px; font-weight: 700; color: #16a34a; white-space: nowrap;">✓ Chọn đúng</span>';
-          } else if (!isCorrectOpt && isSelected) {
-            extraTag = '<span style="margin-left: auto; font-size: 12px; font-weight: 700; color: #dc2626; white-space: nowrap;">✗ Chọn sai</span>';
-          } else if (isCorrectOpt && !isSelected) {
-            extraTag = '<span style="margin-left: auto; font-size: 12px; font-weight: 700; color: #15803d; white-space: nowrap;">✓ Đáp án đúng bị bỏ sót</span>';
-          }
-        }
+      card.innerHTML = `
+        <span class="option-input-indicator"></span>
+        <span class="option-content-text">${escapeHtml(opt.content)}</span>
+        ${feedbackBadge}
+      `;
 
-        card.innerHTML = `
-          <span class="option-input-indicator"></span>
-          <span class="option-content-text">${escapeHtml(opt.content)}</span>
-          ${extraTag}
-        `;
-
-        card.addEventListener('click', () => {
-          if (state.isSubmitted || isChecked) return;
-          sounds.playClick();
-          let nextKeys = [...userSelectedKeys];
-          if (nextKeys.includes(optKey)) {
-            nextKeys = nextKeys.filter(k => k !== optKey);
-          } else {
-            nextKeys.push(optKey);
-          }
+      card.addEventListener('click', () => {
+        if (state.isSubmitted || isChecked) return;
+        sounds.playClick();
+        if (isMultiple) {
+          const nextKeys = userSelectedKeys.includes(optKey)
+            ? userSelectedKeys.filter(k => k !== optKey)
+            : [...userSelectedKeys, optKey];
           this.quizEngine.setAnswer(question.id, nextKeys);
-        });
-
-        optionRow.appendChild(keyLabel);
-        optionRow.appendChild(card);
-        grid.appendChild(optionRow);
+        } else {
+          this.quizEngine.setAnswer(question.id, optKey);
+        }
       });
 
-      this.quizAnswersContainer.appendChild(grid);
+      optionRow.appendChild(keyLabel);
+      optionRow.appendChild(card);
+      grid.appendChild(optionRow);
+    });
 
-      // Status counter if not submitted
+    this.quizAnswersContainer.appendChild(grid);
+
+    if (isMultiple) {
       if (state.instantCheck && !state.isSubmitted && !isChecked) {
-        const targetCount = question.correctAnswers ? question.correctAnswers.length : (question.options || []).filter(o => o.isCorrect).length;
+        const targetCount = question.correctAnswers
+          ? question.correctAnswers.length
+          : (question.options || []).filter(o => o.isCorrect).length;
         const actionBar = document.createElement('div');
         actionBar.className = 'mc-action-bar';
         actionBar.innerHTML = `
@@ -623,20 +723,53 @@ class App {
         this.quizAnswersContainer.appendChild(actionBar);
       }
 
-      // If evaluated, show clear banner
       if (isChecked && evalRes) {
-        const banner = document.createElement('div');
-        banner.className = `mc-eval-banner ${evalRes.isCorrect ? 'correct' : 'wrong'}`;
-        if (evalRes.isCorrect) {
-          banner.innerHTML = `<span>✓ Chính xác! Bạn đã chọn đúng ${userSelectedKeys.length}/${userSelectedKeys.length} đáp án (+1 điểm)</span>`;
-        } else {
-          banner.innerHTML = `<span>✗ Chưa chính xác. Đáp án đúng là: <strong>${(evalRes.correctAnswers || []).join(', ')}</strong></span>`;
-        }
-        this.quizAnswersContainer.appendChild(banner);
+        const displayCorrectKeys = (evalRes.correctVisualKeys && evalRes.correctVisualKeys.length > 0)
+          ? evalRes.correctVisualKeys
+          : (evalRes.correctAnswers || []);
+        this.renderEvaluationSummary(
+          evalRes.isCorrect,
+          `✓ Chính xác! Bạn đã chọn đúng ${userSelectedKeys.length}/${userSelectedKeys.length} đáp án (+1 điểm)`,
+          `✗ Chưa chính xác. Đáp án đúng là: <strong>${escapeHtml(displayCorrectKeys.join(', '))}</strong>`,
+          question.explanation
+        );
+      }
+    } else if (isChecked && question.explanation) {
+      this.renderExplanationBox(question.explanation);
+    }
+  }
 
-        if (question.explanation) {
-          this.renderExplanationBox(question.explanation);
-        }
+  renderQuestionAnswers(question, state) {
+    this.quizAnswersContainer.innerHTML = '';
+    const userAnswer = state.userAnswers[question.id];
+    const isChecked = state.checkedQuestions.includes(question.id) || state.isSubmitted;
+    const evalRes = isChecked ? this.quizEngine.evaluateQuestion(question, userAnswer) : null;
+
+    const useHistoryPartyUI = isHistoryPartyQuiz({
+      state,
+      question,
+      currentSubjectId: store.currentSubjectId
+    });
+    applyHistoryPartyQuizScope([this.screens?.quiz, this.quizAnswersContainer], useHistoryPartyUI);
+
+    if (question.type === 'single_choice' || question.type === 'multiple_choice') {
+      if (useHistoryPartyUI) {
+        renderHistoryPartyChoiceQuestion({
+          container: this.quizAnswersContainer,
+          question,
+          state,
+          userAnswer,
+          isChecked,
+          evalRes,
+          onSelectAnswer: (val) => {
+            sounds.playClick();
+            this.quizEngine.setAnswer(question.id, val);
+          },
+          onRenderExplanation: (exp) => this.renderExplanationBox(exp),
+          onRenderEvaluationSummary: (ok, cHtml, wHtml, exp) => this.renderEvaluationSummary(ok, cHtml, wHtml, exp)
+        });
+      } else {
+        this.renderChoiceQuestion(question, state, userAnswer, isChecked, evalRes);
       }
 
     } else if (question.type === 'fill_blank') {
@@ -652,7 +785,7 @@ class App {
       }];
 
       const currentAnswers = (typeof userAnswer === 'object' && userAnswer !== null)
-        ? userAnswer
+        ? { ...userAnswer }
         : { [blanks[0].id]: (typeof userAnswer === 'string' ? userAnswer : '') };
 
       blanks.forEach((b, bIdx) => {
@@ -678,13 +811,14 @@ class App {
           }
         }
 
+        const orderNum = b.order || (bIdx + 1);
         field.innerHTML = `
           <label class="fill-blank-label">
-            <span class="blank-badge">${b.order || (bIdx + 1)}</span>
-            <span>${escapeHtml(b.label || `Chỗ trống (${b.order || (bIdx + 1)})`)}</span>
+            <span class="blank-badge">${orderNum}</span>
+            <span>${escapeHtml(b.label || `Chỗ trống (${orderNum})`)}</span>
           </label>
           <div class="fill-blank-input-group">
-            <input type="text" class="fill-blank-input ${statusClass}" data-blank-id="${bId}" value="${escapeHtml(userVal)}" placeholder="${escapeHtml(b.placeholder || 'Nhập từ hoặc cụm từ...')}" ${isChecked ? 'readonly' : ''} />
+            <input type="text" class="fill-blank-input ${statusClass}" data-blank-id="${escapeHtml(bId)}" value="${escapeHtml(userVal)}" placeholder="${escapeHtml(b.placeholder || 'Nhập từ hoặc cụm từ...')}" ${isChecked ? 'readonly' : ''} />
             ${feedbackHtml}
           </div>
         `;
@@ -692,8 +826,15 @@ class App {
         const inputEl = field.querySelector('input');
         inputEl.addEventListener('input', (e) => {
           if (state.isSubmitted || isChecked) return;
-          const updated = { ...currentAnswers, [bId]: e.target.value };
-          this.quizEngine.setAnswer(question.id, updated);
+          currentAnswers[bId] = e.target.value;
+          this.quizEngine.setAnswer(question.id, { ...currentAnswers }, { silent: true });
+          this.updateProgressAndActionState(
+            this.quizEngine.questions,
+            question,
+            this.quizEngine.instantCheck,
+            this.quizEngine.isSubmitted,
+            Array.from(this.quizEngine.checkedQuestions)
+          );
         });
 
         fbContainer.appendChild(field);
@@ -702,18 +843,12 @@ class App {
       this.quizAnswersContainer.appendChild(fbContainer);
 
       if (isChecked && evalRes) {
-        const banner = document.createElement('div');
-        banner.className = `mc-eval-banner ${evalRes.isCorrect ? 'correct' : 'wrong'}`;
-        if (evalRes.isCorrect) {
-          banner.innerHTML = `<span>✓ Chính xác! Bạn đã điền đúng toàn bộ chỗ trống (+1 điểm)</span>`;
-        } else {
-          banner.innerHTML = `<span>✗ Điền đúng: <strong>${evalRes.correctCount || 0}/${evalRes.totalBlanks || blanks.length}</strong> chỗ trống</span>`;
-        }
-        this.quizAnswersContainer.appendChild(banner);
-
-        if (question.explanation) {
-          this.renderExplanationBox(question.explanation);
-        }
+        this.renderEvaluationSummary(
+          evalRes.isCorrect,
+          '✓ Chính xác! Bạn đã điền đúng toàn bộ chỗ trống (+1 điểm)',
+          `✗ Điền đúng: <strong>${evalRes.correctCount || 0}/${evalRes.totalBlanks || blanks.length}</strong> chỗ trống`,
+          question.explanation
+        );
       }
 
     } else if (question.type === 'matching') {
@@ -749,7 +884,7 @@ class App {
         if (pairResult) {
           if (pairResult.isCorrect) {
             statusClass = 'eval-correct';
-            feedbackHtml = `<span class="matching-feedback correct">✓ Ghép đúng</span>`;
+            feedbackHtml = '<span class="matching-feedback correct">✓ Ghép đúng</span>';
           } else {
             statusClass = 'eval-wrong';
             feedbackHtml = `<span class="matching-feedback wrong">✗ Sai (Đáp án đúng: <strong>${escapeHtml(pairResult.correctRight)}</strong>)</span>`;
@@ -792,18 +927,12 @@ class App {
       this.quizAnswersContainer.appendChild(matchingContainer);
 
       if (isChecked && evalRes) {
-        const banner = document.createElement('div');
-        banner.className = `mc-eval-banner ${evalRes.isCorrect ? 'correct' : 'wrong'}`;
-        if (evalRes.isCorrect) {
-          banner.innerHTML = `<span>✓ Chính xác! Bạn đã ghép đúng tất cả các cặp (+1 điểm)</span>`;
-        } else {
-          banner.innerHTML = `<span>✗ Ghép đúng: <strong>${evalRes.correctCount || 0}/${evalRes.totalPairs || pairs.length}</strong> cặp</span>`;
-        }
-        this.quizAnswersContainer.appendChild(banner);
-
-        if (question.explanation) {
-          this.renderExplanationBox(question.explanation);
-        }
+        this.renderEvaluationSummary(
+          evalRes.isCorrect,
+          '✓ Chính xác! Bạn đã ghép đúng tất cả các cặp (+1 điểm)',
+          `✗ Ghép đúng: <strong>${evalRes.correctCount || 0}/${evalRes.totalPairs || pairs.length}</strong> cặp`,
+          question.explanation
+        );
       }
 
     } else if (question.type === 'table_completion') {
@@ -812,12 +941,11 @@ class App {
 
       const headers = question.headers || ['Tiêu chí', 'Nội dung'];
       const rows = question.rows || [];
-      const currentTableAns = (typeof userAnswer === 'object' && userAnswer !== null) ? userAnswer : {};
+      const currentTableAns = (typeof userAnswer === 'object' && userAnswer !== null) ? { ...userAnswer } : {};
 
       const table = document.createElement('table');
       table.className = 'table-completion-grid';
 
-      // Thead
       const thead = document.createElement('thead');
       const headerTr = document.createElement('tr');
       headers.forEach(h => {
@@ -828,7 +956,6 @@ class App {
       thead.appendChild(headerTr);
       table.appendChild(thead);
 
-      // Tbody
       const tbody = document.createElement('tbody');
       rows.forEach((rowCells, rIdx) => {
         const tr = document.createElement('tr');
@@ -847,7 +974,7 @@ class App {
             if (cellResult) {
               if (cellResult.isCorrect) {
                 inputClass = 'is-correct';
-                fbHtml = `<div class="cell-feedback correct">✓ Đúng</div>`;
+                fbHtml = '<div class="cell-feedback correct">✓ Đúng</div>';
               } else {
                 inputClass = 'is-wrong';
                 const acceptedList = (cellResult.acceptedAnswers || []).join(' / ');
@@ -863,8 +990,15 @@ class App {
             const inputEl = td.querySelector('input');
             inputEl.addEventListener('input', (e) => {
               if (state.isSubmitted || isChecked) return;
-              const nextTableAns = { ...currentTableAns, [cellId]: e.target.value };
-              this.quizEngine.setAnswer(question.id, nextTableAns);
+              currentTableAns[cellId] = e.target.value;
+              this.quizEngine.setAnswer(question.id, { ...currentTableAns }, { silent: true });
+              this.updateProgressAndActionState(
+                this.quizEngine.questions,
+                question,
+                this.quizEngine.instantCheck,
+                this.quizEngine.isSubmitted,
+                Array.from(this.quizEngine.checkedQuestions)
+              );
             });
           } else {
             td.className = 'cell-readonly';
@@ -879,137 +1013,162 @@ class App {
       this.quizAnswersContainer.appendChild(tableWrapper);
 
       if (isChecked && evalRes) {
-        const banner = document.createElement('div');
-        banner.className = `mc-eval-banner ${evalRes.isCorrect ? 'correct' : 'wrong'}`;
-        if (evalRes.isCorrect) {
-          banner.innerHTML = `<span>✓ Chính xác! Bạn đã điền đúng toàn bộ các ô trong bảng (+1 điểm)</span>`;
-        } else {
-          banner.innerHTML = `<span>✗ Điền đúng: <strong>${evalRes.correctCount || 0}/${evalRes.totalCells || 1}</strong> ô</span>`;
-        }
-        this.quizAnswersContainer.appendChild(banner);
-
-        if (question.explanation) {
-          this.renderExplanationBox(question.explanation);
-        }
+        this.renderEvaluationSummary(
+          evalRes.isCorrect,
+          '✓ Chính xác! Bạn đã điền đúng toàn bộ các ô trong bảng (+1 điểm)',
+          `✗ Điền đúng: <strong>${evalRes.correctCount || 0}/${evalRes.totalCells || 1}</strong> ô`,
+          question.explanation
+        );
       }
 
     } else if (question.type === 'true_false_group') {
+      const isTextInputMode = question.inputMode === 'text';
       const container = document.createElement('div');
-      container.className = 'tf-group-container';
-      const currentTF = userAnswer || {};
+      container.className = `tf-group-container${isTextInputMode ? ' tf-text-mode' : ''}`;
+      const currentTF = (userAnswer && typeof userAnswer === 'object') ? { ...userAnswer } : {};
       const totalItemsCount = (question.items || []).length;
-      let answeredItemsCount = 0;
+      const countFilledItems = () => (question.items || []).filter(it => {
+        const val = currentTF[it.order];
+        return typeof val === 'string' && val.trim() !== '';
+      }).length;
+      let answeredItemsCount = countFilledItems();
+      let counterValueEl = null;
 
       (question.items || []).forEach(it => {
-        const userChoice = currentTF[it.order];
-        const isItemAnswered = Boolean(userChoice);
-        if (isItemAnswered) answeredItemsCount++;
+        const userChoice = currentTF[it.order] || '';
+        const isItemAnswered = typeof userChoice === 'string' && userChoice.trim() !== '';
 
         const row = document.createElement('div');
-        row.className = 'tf-item-row';
-
-        const shouldShowItemEval = (isChecked && evalRes);
+        row.className = `tf-item-row${isTextInputMode ? ' tf-text-row' : ''}`;
 
         let tfFeedbackHtml = '';
-        let btnTrueClass = '';
-        let btnFalseClass = '';
+        let btnTrueClass = userChoice === 'Đúng' ? 'selected-true' : '';
+        let btnFalseClass = userChoice === 'Sai' ? 'selected-false' : '';
+        let inputStatusClass = '';
 
-        if (userChoice === 'Đúng') {
-          btnTrueClass = 'selected-true';
-        } else if (userChoice === 'Sai') {
-          btnFalseClass = 'selected-false';
-        }
-
-        if (shouldShowItemEval) {
+        if (isChecked && evalRes) {
           const correctAns = (it.correctAnswer || '').trim();
-          const isItemCorrect = userChoice && (userChoice.trim().toLowerCase() === correctAns.toLowerCase());
+          const isItemCorrect = isItemAnswered && (normalizeTextAnswer(userChoice) === normalizeTextAnswer(correctAns));
 
           if (isItemAnswered) {
             row.classList.add(isItemCorrect ? 'eval-correct' : 'eval-wrong');
             if (isItemCorrect) {
-              tfFeedbackHtml = `<span class="tf-eval-tag correct">✓ Chính xác</span>`;
+              inputStatusClass = 'is-correct';
+              tfFeedbackHtml = '<span class="tf-eval-tag correct">✓ Chính xác</span>';
               if (userChoice === 'Đúng') btnTrueClass = 'eval-btn-correct';
               if (userChoice === 'Sai') btnFalseClass = 'eval-btn-correct';
             } else {
+              inputStatusClass = 'is-wrong';
               tfFeedbackHtml = `<span class="tf-eval-tag wrong">✗ Chưa chính xác (Đáp án đúng: <strong>${escapeHtml(correctAns)}</strong>)</span>`;
               if (userChoice === 'Đúng') {
                 btnTrueClass = 'eval-btn-wrong';
                 btnFalseClass = 'eval-btn-hint';
-              } else {
+              } else if (userChoice === 'Sai') {
                 btnFalseClass = 'eval-btn-wrong';
                 btnTrueClass = 'eval-btn-hint';
               }
             }
-          } else if (isChecked) {
+          } else {
             row.classList.add('eval-wrong');
-            tfFeedbackHtml = `<span class="tf-eval-tag wrong">✗ Chưa chọn (Đáp án đúng: <strong>${escapeHtml(correctAns)}</strong>)</span>`;
-            if (correctAns.toLowerCase() === 'đúng') btnTrueClass = 'eval-btn-hint';
-            if (correctAns.toLowerCase() === 'sai') btnFalseClass = 'eval-btn-hint';
+            inputStatusClass = 'is-wrong';
+            tfFeedbackHtml = `<span class="tf-eval-tag wrong">✗ Chưa điền (Đáp án đúng: <strong>${escapeHtml(correctAns)}</strong>)</span>`;
+            if (normalizeTextAnswer(correctAns) === 'đúng') btnTrueClass = 'eval-btn-hint';
+            if (normalizeTextAnswer(correctAns) === 'sai') btnFalseClass = 'eval-btn-hint';
           }
         }
 
-        row.innerHTML = `
-          <div class="tf-item-statement">
-            <span class="tf-num">${it.order}.</span>
-            <span>${escapeHtml(it.statement)}</span>
-            ${tfFeedbackHtml ? `<div>${tfFeedbackHtml}</div>` : ''}
-          </div>
-          <div class="tf-buttons-group">
-            <button class="btn-tf btn-tf-true ${btnTrueClass}" data-ans="Đúng">
-              ${btnTrueClass === 'eval-btn-correct' ? '✓ Đúng' : (btnTrueClass === 'eval-btn-wrong' ? '✗ Đúng' : 'Đúng')}
-            </button>
-            <button class="btn-tf btn-tf-false ${btnFalseClass}" data-ans="Sai">
-              ${btnFalseClass === 'eval-btn-correct' ? '✓ Sai' : (btnFalseClass === 'eval-btn-wrong' ? '✗ Sai' : 'Sai')}
-            </button>
-          </div>
-        `;
+        if (isTextInputMode) {
+          row.innerHTML = `
+            <div class="tf-item-statement">
+              <span class="tf-num">${it.order}.</span>
+              <span>${escapeHtml(it.statement)}</span>
+              ${tfFeedbackHtml ? `<div>${tfFeedbackHtml}</div>` : ''}
+            </div>
+            <div class="tf-input-group">
+              <input
+                type="text"
+                class="tf-text-input ${inputStatusClass}"
+                data-tf-order="${it.order}"
+                value="${escapeHtml(userChoice)}"
+                placeholder="Nhập Đúng hoặc Sai..."
+                autocomplete="off"
+                spellcheck="false"
+                ${isChecked ? 'readonly' : ''}
+              />
+            </div>
+          `;
 
-        row.querySelector('.btn-tf-true').addEventListener('click', () => {
-          if (state.isSubmitted || isChecked) return;
-          sounds.playClick();
-          const nextTF = { ...currentTF, [it.order]: 'Đúng' };
-          this.quizEngine.setAnswer(question.id, nextTF);
-        });
+          const inputEl = row.querySelector('.tf-text-input');
+          inputEl.addEventListener('input', (e) => {
+            if (state.isSubmitted || isChecked) return;
+            currentTF[it.order] = e.target.value;
+            this.quizEngine.setAnswer(question.id, { ...currentTF }, { silent: true });
+            if (counterValueEl) {
+              counterValueEl.textContent = String(countFilledItems());
+            }
+            this.updateProgressAndActionState(
+              this.quizEngine.questions,
+              question,
+              this.quizEngine.instantCheck,
+              this.quizEngine.isSubmitted,
+              Array.from(this.quizEngine.checkedQuestions)
+            );
+          });
+        } else {
+          row.innerHTML = `
+            <div class="tf-item-statement">
+              <span class="tf-num">${it.order}.</span>
+              <span>${escapeHtml(it.statement)}</span>
+              ${tfFeedbackHtml ? `<div>${tfFeedbackHtml}</div>` : ''}
+            </div>
+            <div class="tf-buttons-group">
+              <button class="btn-tf btn-tf-true ${btnTrueClass}" data-ans="Đúng">
+                ${btnTrueClass === 'eval-btn-correct' ? '✓ Đúng' : (btnTrueClass === 'eval-btn-wrong' ? '✗ Đúng' : 'Đúng')}
+              </button>
+              <button class="btn-tf btn-tf-false ${btnFalseClass}" data-ans="Sai">
+                ${btnFalseClass === 'eval-btn-correct' ? '✓ Sai' : (btnFalseClass === 'eval-btn-wrong' ? '✗ Sai' : 'Sai')}
+              </button>
+            </div>
+          `;
 
-        row.querySelector('.btn-tf-false').addEventListener('click', () => {
-          if (state.isSubmitted || isChecked) return;
-          sounds.playClick();
-          const nextTF = { ...currentTF, [it.order]: 'Sai' };
-          this.quizEngine.setAnswer(question.id, nextTF);
-        });
+          row.querySelector('.btn-tf-true').addEventListener('click', () => {
+            if (state.isSubmitted || isChecked) return;
+            sounds.playClick();
+            this.quizEngine.setAnswer(question.id, { ...currentTF, [it.order]: 'Đúng' });
+          });
+
+          row.querySelector('.btn-tf-false').addEventListener('click', () => {
+            if (state.isSubmitted || isChecked) return;
+            sounds.playClick();
+            this.quizEngine.setAnswer(question.id, { ...currentTF, [it.order]: 'Sai' });
+          });
+        }
 
         container.appendChild(row);
       });
 
       this.quizAnswersContainer.appendChild(container);
 
-      // Inline action bar for True/False in Practice Mode
       if (state.instantCheck && !state.isSubmitted && !isChecked) {
         const actionBar = document.createElement('div');
         actionBar.className = 'mc-action-bar';
-
-        const counter = document.createElement('div');
-        counter.className = 'mc-status-counter';
-        counter.innerHTML = `<span>Đã đánh giá: <strong>${answeredItemsCount}</strong> / <strong>${totalItemsCount}</strong> nhận định</span>`;
-
-        actionBar.appendChild(counter);
+        actionBar.innerHTML = `
+          <div class="mc-status-counter">
+            <span>${isTextInputMode ? 'Đã điền' : 'Đã đánh giá'}: <strong class="tf-live-count">${answeredItemsCount}</strong> / <strong>${totalItemsCount}</strong> nhận định${isTextInputMode ? ' (gõ Đúng hoặc Sai có dấu tiếng Việt)' : ''}</span>
+          </div>
+        `;
+        counterValueEl = actionBar.querySelector('.tf-live-count');
         this.quizAnswersContainer.appendChild(actionBar);
       }
 
-      // If evaluated, show clear banner
       if (isChecked && evalRes) {
-        const banner = document.createElement('div');
-        banner.className = `mc-eval-banner ${evalRes.isCorrect ? 'correct' : 'wrong'}`;
-        if (evalRes.isCorrect) {
-          banner.innerHTML = `<span>✓ Chính xác! Bạn đã đánh giá đúng tất cả ${evalRes.totalItems || totalItemsCount}/${evalRes.totalItems || totalItemsCount} nhận định (+1 điểm)</span>`;
-        } else {
-          banner.innerHTML = `<span>✗ Chưa chính xác. Đã đánh giá đúng: <strong>${evalRes.correctItems || 0}/${evalRes.totalItems || totalItemsCount}</strong> nhận định</span>`;
-        }
-        this.quizAnswersContainer.appendChild(banner);
-
-        if (question.explanation) {
-          this.renderExplanationBox(question.explanation);
-        }
+        const total = evalRes.totalItems || totalItemsCount;
+        this.renderEvaluationSummary(
+          evalRes.isCorrect,
+          `✓ Chính xác! Bạn đã ${isTextInputMode ? 'điền' : 'đánh giá'} đúng tất cả ${total}/${total} nhận định (+1 điểm)`,
+          `✗ Chưa chính xác. Đã ${isTextInputMode ? 'điền' : 'đánh giá'} đúng: <strong>${evalRes.correctItems || 0}/${total}</strong> nhận định`,
+          question.explanation
+        );
       }
 
     } else if (question.type === 'drag_drop' || question.type === 'drag_drop_columns') {
@@ -1036,45 +1195,36 @@ class App {
     }
   }
 
+  createQuestionBubble(q, idx, state, onClick) {
+    const bubble = document.createElement('div');
+    bubble.className = 'q-bubble';
+    bubble.textContent = q.sessionNumber || (idx + 1);
+
+    if (idx === state.currentIndex) bubble.classList.add('active');
+    if (state.flaggedQuestions.includes(q.id)) bubble.classList.add('flagged');
+    if (this.quizEngine.hasAnswered(q.id)) bubble.classList.add('answered');
+
+    if (state.isSubmitted || state.checkedQuestions.includes(q.id)) {
+      const evalRes = this.quizEngine.evaluateQuestion(q, state.userAnswers[q.id]);
+      bubble.classList.add(evalRes.isCorrect ? 'correct' : 'wrong');
+    }
+
+    bubble.addEventListener('click', onClick);
+    return bubble;
+  }
+
   renderPaginationBubbles(state) {
     this.paginationBubblesList.innerHTML = '';
-    
+
     state.questions.forEach((q, idx) => {
-      const bubble = document.createElement('div');
-      bubble.className = 'q-bubble';
-      bubble.textContent = q.sessionNumber || (idx + 1);
-
-      if (idx === state.currentIndex) {
-        bubble.classList.add('active');
-      }
-
-      if (state.flaggedQuestions.includes(q.id)) {
-        bubble.classList.add('flagged');
-      }
-
-      if (this.quizEngine.hasAnswered(q.id)) {
-        bubble.classList.add('answered');
-      }
-
-      if (state.isSubmitted || state.checkedQuestions.includes(q.id)) {
-        const evalRes = this.quizEngine.evaluateQuestion(q, state.userAnswers[q.id]);
-        if (evalRes.isCorrect) {
-          bubble.classList.add('correct');
-        } else {
-          bubble.classList.add('wrong');
-        }
-      }
-
-      bubble.addEventListener('click', () => {
+      const bubble = this.createQuestionBubble(q, idx, state, () => {
         this.quizEngine.goToQuestion(idx);
       });
-
       this.paginationBubblesList.appendChild(bubble);
     });
 
-    // Auto-scroll active bubble into view
     const activeBubble = this.paginationBubblesList.querySelector('.q-bubble.active');
-    if (activeBubble) {
+    if (activeBubble && typeof activeBubble.scrollIntoView === 'function') {
       activeBubble.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
     }
   }
@@ -1084,16 +1234,14 @@ class App {
     this.lastResultSummary = summary;
     this.switchScreen('result');
 
-    // Score & Percentage
     const percent = Number(summary.percentage) || 0;
     const percentEl = document.getElementById('result-percent-text');
     if (percentEl) percentEl.textContent = `${percent}%`;
-    
-    // Animate Circle Gauge safely using SVG setAttribute (prevent SVGAnimatedString readonly crash)
+
     try {
       const circle = document.getElementById('gauge-score-circle');
       if (circle) {
-        const circumference = 2 * Math.PI * 50; // ~314.16
+        const circumference = 2 * Math.PI * 50;
         const offset = circumference - (percent / 100) * circumference;
         circle.style.strokeDashoffset = offset;
         const scoreClass = percent < 50 ? 'score-low' : (percent < 80 ? 'score-mid' : 'score-high');
@@ -1103,7 +1251,6 @@ class App {
       console.warn('SVG Gauge animation warning:', err);
     }
 
-    // Headline & Subhead (do not say "Xuất sắc" if score is low or questions mostly left blank)
     const headline = document.getElementById('result-headline');
     const subhead = document.getElementById('result-subhead');
     const answered = summary.answeredCount || 0;
@@ -1123,7 +1270,6 @@ class App {
       }
     }
 
-    // Set all metrics safely
     const setEl = (id, val) => {
       const el = document.getElementById(id);
       if (el) el.textContent = val;
@@ -1141,7 +1287,6 @@ class App {
     const secs = timeSpent % 60;
     setEl('metric-time-val', `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`);
 
-    // Retry Wrong button state (only shown if there are actual wrong answers)
     const btnRetryWrong = document.getElementById('btn-retry-wrong-only');
     if (btnRetryWrong) {
       if (summary.wrongCount > 0) {
@@ -1152,16 +1297,13 @@ class App {
       }
     }
 
-    // Counts on filter tabs
     setEl('filter-all-cnt', summary.totalQuestions);
     setEl('filter-correct-cnt', summary.correctCount);
     setEl('filter-wrong-cnt', summary.wrongCount);
     setEl('filter-unanswered-cnt', summary.unansweredCount);
 
-    // Reset filter tab UI to 'all'
     document.querySelectorAll('.review-filter-btn').forEach(b => {
-      if (b.dataset.filter === 'all') b.classList.add('active');
-      else b.classList.remove('active');
+      b.classList.toggle('active', b.dataset.filter === 'all');
     });
 
     this.renderResultQuestionsList('all');
@@ -1174,7 +1316,7 @@ class App {
     listContainer.innerHTML = '';
 
     if (!this.lastResultSummary || !Array.isArray(this.lastResultSummary.results)) {
-      listContainer.innerHTML = `<div style="text-align: center; color: #64748b; padding: 24px;">Chưa có dữ liệu bài làm.</div>`;
+      listContainer.innerHTML = '<div class="review-empty-msg">Chưa có dữ liệu bài làm.</div>';
       return;
     }
 
@@ -1188,7 +1330,7 @@ class App {
     }
 
     if (items.length === 0) {
-      listContainer.innerHTML = `<div style="text-align: center; color: #64748b; padding: 24px; font-size: 14px;">Không có câu hỏi nào trong mục này.</div>`;
+      listContainer.innerHTML = '<div class="review-empty-msg">Không có câu hỏi nào trong mục này.</div>';
       return;
     }
 
@@ -1213,43 +1355,52 @@ class App {
 
       let answersComparisonHtml = '';
       if (q.options) {
+        const correctSet = new Set((q.correctAnswers || []).map(k => String(k).toUpperCase()));
         answersComparisonHtml = `
-          <div class="admin-options-preview" style="margin-top: 10px;">
+          <div class="admin-options-preview review-options-grid">
             ${q.options.map(opt => {
-              const optKey = opt.origKey || opt.key;
-              const isUserPick = !isUnanswered && item.userAnswer && (Array.isArray(item.userAnswer) ? (item.userAnswer.includes(optKey) || item.userAnswer.includes(opt.key)) : (item.userAnswer === optKey || item.userAnswer === opt.key));
-              const isCorrectOpt = opt.isCorrect;
-              const displayTag = opt.visualKey || opt.displayKey || opt.key;
+              const optKey = String(opt.origKey || opt.key).toUpperCase();
+              const isUserPick = !isUnanswered && item.userAnswer && (
+                Array.isArray(item.userAnswer)
+                  ? item.userAnswer.some(k => String(k).toUpperCase() === optKey)
+                  : String(item.userAnswer).toUpperCase() === optKey
+              );
+              const isCorrectOpt = Boolean(opt.isCorrect || correctSet.has(optKey));
+              const displayTag = opt.visualKey || opt.key;
               return `
                 <div class="admin-opt-item ${isCorrectOpt ? 'is-correct-opt' : ''}">
-                  <span class="opt-tag">${displayTag}.</span>
+                  <span class="opt-tag">${escapeHtml(displayTag)}.</span>
                   <span class="opt-text">${escapeHtml(opt.content)}</span>
-                  ${isUserPick ? '<span style="font-size: 11px; font-weight: 700; color: #2563eb; margin-left: auto;">[Bạn chọn]</span>' : ''}
+                  ${isUserPick ? '<span class="review-user-pick-tag">[Bạn chọn]</span>' : ''}
                   ${isCorrectOpt ? '<span class="correct-badge">✓ Đáp án đúng</span>' : ''}
                 </div>
               `;
             }).join('')}
           </div>
-          ${isUnanswered ? '<div style="margin-top: 8px; font-size: 13px; color: #64748b; font-style: italic;">Bạn đã bỏ trống câu này (chưa chọn phương án nào).</div>' : ''}
+          ${isUnanswered ? '<div class="review-unanswered-note">Bạn đã bỏ trống câu này (chưa chọn phương án nào).</div>' : ''}
         `;
       } else if (q.type === 'fill_blank' || q.blanks) {
         const blanks = q.blanks || [{ id: 'blank-1', order: 1, label: 'Chỗ trống', acceptedAnswers: q.acceptedAnswers || [] }];
-        const userAnsObj = (typeof item.userAnswer === 'object' && item.userAnswer !== null) ? item.userAnswer : { 'blank-1': (typeof item.userAnswer === 'string' ? item.userAnswer : '') };
+        const userAnsObj = (typeof item.userAnswer === 'object' && item.userAnswer !== null)
+          ? item.userAnswer
+          : { 'blank-1': (typeof item.userAnswer === 'string' ? item.userAnswer : '') };
         answersComparisonHtml = `
-          <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+          <div class="review-detail-list">
             ${blanks.map((b, bIdx) => {
               const bId = b.id || `blank-${bIdx + 1}`;
               const uVal = isUnanswered ? '' : (userAnsObj[bId] || '');
               const accepted = b.acceptedAnswers || (b.acceptedAnswer ? [b.acceptedAnswer] : []);
-              const normUser = String(uVal || '').trim().replace(/\s+/g, ' ').toLowerCase();
-              const normAccepted = accepted.map(a => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase());
-              const isItemCorrect = normUser !== '' && normAccepted.includes(normUser);
+              const normUser = normalizeTextAnswer(uVal);
+              const isItemCorrect = normUser !== '' && accepted.map(normalizeTextAnswer).includes(normUser);
+              const valClass = isItemCorrect ? 'text-correct' : (uVal ? 'text-wrong' : 'text-muted');
               return `
-                <div style="font-size: 13.5px; background: white; padding: 8px 12px; border-radius: 6px; border: 1px solid #e2e8f0;">
-                  <div style="font-weight: 600; color: #334155;">Chỗ trống ${b.order || (bIdx + 1)}: ${escapeHtml(b.label || '')}</div>
-                  <div style="margin-top: 4px; font-size: 13px;">
-                    Bạn điền: <strong style="color: ${isItemCorrect ? '#16a34a' : (uVal ? '#dc2626' : '#64748b')}">${escapeHtml(uVal || 'Bỏ trống')}</strong>
-                    ${isItemCorrect ? '<span style="color: #16a34a; font-weight: 700; margin-left: 6px;">✓ Đúng</span>' : `<span style="color: #dc2626; font-weight: 700; margin-left: 6px;">✗ Sai</span> (Đáp án đúng: <strong style="color: #16a34a;">${escapeHtml(accepted.join(' / '))}</strong>)`}
+                <div class="review-detail-card">
+                  <div class="review-detail-title">Chỗ trống ${b.order || (bIdx + 1)}: ${escapeHtml(b.label || '')}</div>
+                  <div class="review-detail-body">
+                    Bạn điền: <strong class="${valClass}">${escapeHtml(uVal || 'Bỏ trống')}</strong>
+                    ${isItemCorrect
+                      ? '<span class="review-inline-tag correct">✓ Đúng</span>'
+                      : `<span class="review-inline-tag wrong">✗ Sai</span> (Đáp án đúng: <strong class="text-correct">${escapeHtml(accepted.join(' / '))}</strong>)`}
                   </div>
                 </div>
               `;
@@ -1260,18 +1411,21 @@ class App {
         const pairs = q.pairs || [];
         const uAnsObj = (typeof item.userAnswer === 'object' && item.userAnswer !== null) ? item.userAnswer : {};
         answersComparisonHtml = `
-          <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+          <div class="review-detail-list">
             ${pairs.map((p, idx) => {
               const pairId = p.id || `pair-${idx + 1}`;
               const matchedRightId = uAnsObj[pairId];
-              const matchedRight = pairs.find(it => (it.id || `pair-${idx + 1}`) === matchedRightId);
+              const matchedRight = pairs.find((it, pIdx) => (it.id || `pair-${pIdx + 1}`) === matchedRightId);
               const isPairCorrect = matchedRightId === pairId;
+              const valClass = isPairCorrect ? 'text-correct' : (matchedRight ? 'text-wrong' : 'text-muted');
               return `
-                <div style="font-size: 13.5px; background: white; padding: 8px 12px; border-radius: 6px; border: 1px solid #e2e8f0;">
-                  <div style="font-weight: 600; color: #334155;">${idx + 1}. ${escapeHtml(p.left)}</div>
-                  <div style="margin-top: 4px; font-size: 13px;">
-                    Ghép: <strong style="color: ${isPairCorrect ? '#16a34a' : (matchedRight ? '#dc2626' : '#64748b')}">${escapeHtml(matchedRight ? matchedRight.right : 'Chưa ghép')}</strong>
-                    ${isPairCorrect ? '<span style="color: #16a34a; font-weight: 700; margin-left: 6px;">✓ Đúng</span>' : `<span style="color: #dc2626; font-weight: 700; margin-left: 6px;">✗ Sai</span> (Đúng: <strong style="color: #16a34a;">${escapeHtml(p.right)}</strong>)`}
+                <div class="review-detail-card">
+                  <div class="review-detail-title">${idx + 1}. ${escapeHtml(p.left)}</div>
+                  <div class="review-detail-body">
+                    Ghép: <strong class="${valClass}">${escapeHtml(matchedRight ? matchedRight.right : 'Chưa ghép')}</strong>
+                    ${isPairCorrect
+                      ? '<span class="review-inline-tag correct">✓ Đúng</span>'
+                      : `<span class="review-inline-tag wrong">✗ Sai</span> (Đúng: <strong class="text-correct">${escapeHtml(p.right)}</strong>)`}
                   </div>
                 </div>
               `;
@@ -1290,19 +1444,21 @@ class App {
           });
         });
         answersComparisonHtml = `
-          <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+          <div class="review-detail-list">
             ${inputCells.map(c => {
               const uVal = isUnanswered ? '' : (uAnsObj[c.id] || '');
               const accepted = c.acceptedAnswers || (c.acceptedAnswer ? [c.acceptedAnswer] : []);
-              const normUser = String(uVal || '').trim().replace(/\s+/g, ' ').toLowerCase();
-              const normAccepted = accepted.map(a => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase());
-              const isCellCorrect = normUser !== '' && normAccepted.includes(normUser);
+              const normUser = normalizeTextAnswer(uVal);
+              const isCellCorrect = normUser !== '' && accepted.map(normalizeTextAnswer).includes(normUser);
+              const valClass = isCellCorrect ? 'text-correct' : (uVal ? 'text-wrong' : 'text-muted');
               return `
-                <div style="font-size: 13.5px; background: white; padding: 8px 12px; border-radius: 6px; border: 1px solid #e2e8f0;">
-                  <div style="font-weight: 600; color: #334155;">${escapeHtml(c.placeholder || c.id)}</div>
-                  <div style="margin-top: 4px; font-size: 13px;">
-                    Bạn điền: <strong style="color: ${isCellCorrect ? '#16a34a' : (uVal ? '#dc2626' : '#64748b')}">${escapeHtml(uVal || 'Bỏ trống')}</strong>
-                    ${isCellCorrect ? '<span style="color: #16a34a; font-weight: 700; margin-left: 6px;">✓ Đúng</span>' : `<span style="color: #dc2626; font-weight: 700; margin-left: 6px;">✗ Sai</span> (Đúng: <strong style="color: #16a34a;">${escapeHtml(accepted.join(' / '))}</strong>)`}
+                <div class="review-detail-card">
+                  <div class="review-detail-title">${escapeHtml(c.placeholder || c.id)}</div>
+                  <div class="review-detail-body">
+                    Bạn điền: <strong class="${valClass}">${escapeHtml(uVal || 'Bỏ trống')}</strong>
+                    ${isCellCorrect
+                      ? '<span class="review-inline-tag correct">✓ Đúng</span>'
+                      : `<span class="review-inline-tag wrong">✗ Sai</span> (Đúng: <strong class="text-correct">${escapeHtml(accepted.join(' / '))}</strong>)`}
                   </div>
                 </div>
               `;
@@ -1315,19 +1471,21 @@ class App {
           statement: it.statement,
           correctAnswer: it.correctAnswer,
           userAnswer: isUnanswered ? null : (item.userAnswer ? item.userAnswer[it.order] : null),
-          isCorrect: isUnanswered ? false : (item.userAnswer && item.userAnswer[it.order] === it.correctAnswer)
+          isCorrect: isUnanswered ? false : Boolean(item.userAnswer && normalizeTextAnswer(item.userAnswer[it.order]) === normalizeTextAnswer(it.correctAnswer))
         }));
 
+        const tfVerb = q.inputMode === 'text' ? 'Bạn điền' : 'Bạn chọn';
+        const tfEmpty = q.inputMode === 'text' ? 'Chưa điền' : 'Chưa chọn';
         answersComparisonHtml = `
-          <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 6px;">
+          <div class="review-detail-list">
             ${itemResults.map(r => `
-              <div style="font-size: 13.5px; display: flex; align-items: center; justify-content: space-between; background: white; padding: 6px 12px; border-radius: 4px; border: 1px solid #e2e8f0;">
+              <div class="review-detail-card review-tf-row">
                 <span>${r.order}. ${escapeHtml(r.statement)}</span>
-                <span>Bạn chọn: <strong>${escapeHtml(r.userAnswer || 'Chưa chọn')}</strong> | Đúng: <strong style="color: #16a34a;">${escapeHtml(r.correctAnswer)}</strong></span>
+                <span>${tfVerb}: <strong class="${r.isCorrect ? 'text-correct' : (r.userAnswer ? 'text-wrong' : 'text-muted')}">${escapeHtml(r.userAnswer || tfEmpty)}</strong> | Đúng: <strong class="text-correct">${escapeHtml(r.correctAnswer)}</strong></span>
               </div>
             `).join('')}
           </div>
-          ${isUnanswered ? '<div style="margin-top: 8px; font-size: 13px; color: #64748b; font-style: italic;">Bạn đã bỏ trống câu này (chưa đánh giá nhận định nào).</div>' : ''}
+          ${isUnanswered ? `<div class="review-unanswered-note">Bạn đã bỏ trống câu này (${q.inputMode === 'text' ? 'chưa điền nhận định nào' : 'chưa đánh giá nhận định nào'}).</div>` : ''}
         `;
       } else if (q.pairs) {
         const pairResults = item.evaluation?.pairResults || q.pairs.map((p, idx) => ({
@@ -1335,21 +1493,24 @@ class App {
           prompt: p.prompt,
           correctAnswer: p.correctAnswer,
           userAnswer: isUnanswered ? null : (item.userAnswer ? item.userAnswer[p.id || `pair-${idx + 1}`] : null),
-          isCorrect: isUnanswered ? false : (item.userAnswer && item.userAnswer[p.id || `pair-${idx + 1}`] === p.correctAnswer)
+          isCorrect: isUnanswered ? false : Boolean(item.userAnswer && normalizeTextAnswer(item.userAnswer[p.id || `pair-${idx + 1}`]) === normalizeTextAnswer(p.correctAnswer))
         }));
 
         answersComparisonHtml = `
-          <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 6px;">
-            ${pairResults.map(p => `
-              <div style="font-size: 13.5px; background: white; padding: 8px 12px; border-radius: 4px; border: 1px solid #e2e8f0;">
-                <div>${escapeHtml(p.prompt)}</div>
-                <div style="margin-top: 4px; color: ${p.isCorrect ? '#16a34a' : (p.userAnswer ? '#dc2626' : '#64748b')}; font-weight: 600;">
-                  ➔ Ghép: [${escapeHtml(p.userAnswer || 'Chưa ghép')}] ${p.isCorrect ? '✓ Đúng' : `➔ Đáp án đúng: [${escapeHtml(p.correctAnswer)}]`}
+          <div class="review-detail-list">
+            ${pairResults.map(p => {
+              const valClass = p.isCorrect ? 'text-correct' : (p.userAnswer ? 'text-wrong' : 'text-muted');
+              return `
+                <div class="review-detail-card">
+                  <div>${escapeHtml(p.prompt)}</div>
+                  <div class="review-detail-body ${valClass}" style="font-weight: 600;">
+                    ➔ Ghép: [${escapeHtml(p.userAnswer || 'Chưa ghép')}] ${p.isCorrect ? '✓ Đúng' : `➔ Đáp án đúng: [${escapeHtml(p.correctAnswer)}]`}
+                  </div>
                 </div>
-              </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
-          ${isUnanswered ? '<div style="margin-top: 8px; font-size: 13px; color: #64748b; font-style: italic;">Bạn đã bỏ trống câu này (chưa ghép thẻ nào).</div>' : ''}
+          ${isUnanswered ? '<div class="review-unanswered-note">Bạn đã bỏ trống câu này (chưa ghép thẻ nào).</div>' : ''}
         `;
       } else if (q.columns) {
         const colResults = item.evaluation?.colResults || q.columns.map(col => ({
@@ -1361,40 +1522,37 @@ class App {
         }));
 
         answersComparisonHtml = `
-          <div style="margin-top: 10px; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px;">
+          <div class="review-cols-grid">
             ${colResults.map(col => `
-              <div style="font-size: 13.5px; background: white; padding: 10px; border-radius: 6px; border: 1px solid #e2e8f0;">
-                <div style="font-weight: 700; margin-bottom: 6px; color: ${col.isCorrect ? '#16a34a' : '#dc2626'};">
+              <div class="review-detail-card">
+                <div class="review-col-title ${col.isCorrect ? 'text-correct' : 'text-wrong'}">
                   ${escapeHtml(col.title)} ${col.isCorrect ? '✓ Đúng' : (isUnanswered ? '' : '✗ Chưa đúng')}
                 </div>
-                <div style="font-size: 12.5px; color: #475569; margin-bottom: 4px;">
+                <div class="review-col-meta">
                   Bạn chọn: <strong>${col.userItems && col.userItems.length ? escapeHtml(col.userItems.join(', ')) : 'Chưa xếp mục nào'}</strong>
                 </div>
-                <div style="font-size: 12.5px; color: #16a34a;">
+                <div class="review-col-meta text-correct">
                   Đáp án đúng: <strong>${escapeHtml((col.correctItems || []).join(', '))}</strong>
                 </div>
               </div>
             `).join('')}
           </div>
-          ${isUnanswered ? '<div style="margin-top: 8px; font-size: 13px; color: #64748b; font-style: italic;">Bạn đã bỏ trống câu này (chưa phân loại mục nào).</div>' : ''}
+          ${isUnanswered ? '<div class="review-unanswered-note">Bạn đã bỏ trống câu này (chưa phân loại mục nào).</div>' : ''}
         `;
       }
 
-      let explanationHtml = '';
-      if (q.explanation) {
-        explanationHtml = `
-          <div style="margin-top: 10px; padding: 10px 14px; background: #eff6ff; border-left: 4px solid #3b82f6; border-radius: 6px; font-size: 13.5px; color: #1e3a8a;">
-            <strong>💡 Lời giải &amp; Ghi chú:</strong> ${escapeHtml(q.explanation)}
-          </div>
-        `;
-      }
+      const explanationHtml = q.explanation ? `
+        <div class="review-explanation-box">
+          <strong>💡 Lời giải &amp; Ghi chú:</strong> ${escapeHtml(q.explanation)}
+        </div>
+      ` : '';
 
       card.innerHTML = `
         <div class="review-item-header">
-          <span style="font-weight: 800; font-size: 15px; color: #0f172a;">Câu ${q.sessionNumber || (item.questionIndex + 1)}:</span>
+          <span class="review-q-num">Câu ${q.sessionNumber || (item.questionIndex + 1)}:</span>
           ${statusBadge}
         </div>
-        <div style="font-size: 15px; font-weight: 600; color: #1e293b;">${escapeHtml(q.content)}</div>
+        <div class="review-q-content">${escapeHtml(q.content)}</div>
         ${answersComparisonHtml}
         ${explanationHtml}
       `;
@@ -1416,19 +1574,10 @@ class App {
     };
 
     state.questions.forEach((q, idx) => {
-      const bubble = document.createElement('div');
-      bubble.className = 'q-bubble';
-      bubble.textContent = q.sessionNumber || (idx + 1);
-
-      if (idx === state.currentIndex) bubble.classList.add('active');
-      if (state.flaggedQuestions.includes(q.id)) bubble.classList.add('flagged');
-      if (this.quizEngine.hasAnswered(q.id)) bubble.classList.add('answered');
-
-      bubble.addEventListener('click', () => {
+      const bubble = this.createQuestionBubble(q, idx, state, () => {
         this.quizEngine.goToQuestion(idx);
         this.closeDrawer();
       });
-
       this.drawerGrid.appendChild(bubble);
     });
 
@@ -1441,7 +1590,25 @@ class App {
 
   // --- Event Listeners Setup ---
   setupEventListeners() {
-    // Top Bar Buttons
+    if (this.btnGotoSubjects) {
+      this.btnGotoSubjects.addEventListener('click', () => {
+        if (this.currentScreen === 'quiz' && !this.quizEngine.isSubmitted) {
+          if (!confirm('Bạn có chắc muốn thoát bài ôn luyện hiện tại để đổi môn học / chủ đề?')) {
+            return;
+          }
+          store.clearActiveSession();
+          this.quizEngine.clearTimer();
+        }
+        this.openSubjectChooser();
+      });
+    }
+
+    if (this.btnChangeSubject) {
+      this.btnChangeSubject.addEventListener('click', () => {
+        this.openSubjectChooser();
+      });
+    }
+
     this.btnGotoHome.addEventListener('click', () => {
       if (this.currentScreen === 'quiz' && !this.quizEngine.isSubmitted) {
         if (!confirm('Bạn có chắc muốn thoát bài ôn luyện hiện tại và quay về trang chủ?')) {
@@ -1450,6 +1617,7 @@ class App {
         store.clearActiveSession();
         this.quizEngine.clearTimer();
       }
+      this.isSubjectSelected = true;
       this.switchScreen('home');
     });
 
@@ -1468,7 +1636,6 @@ class App {
       }
     });
 
-    // Quiz Flag checkbox
     this.flagReviewContainer.addEventListener('click', () => {
       const q = this.quizEngine.getCurrentQuestion();
       if (q) {
@@ -1476,7 +1643,6 @@ class App {
       }
     });
 
-    // Quiz Navigation Buttons
     this.btnPrevQ.addEventListener('click', () => {
       this.quizEngine.prevQuestion();
     });
@@ -1503,7 +1669,6 @@ class App {
       this.closeDrawer();
     });
 
-    // Mode Selector Modal Card options
     document.querySelectorAll('.mode-option-card').forEach(card => {
       card.addEventListener('click', () => {
         document.querySelectorAll('.mode-option-card').forEach(c => c.classList.remove('selected'));
@@ -1515,7 +1680,7 @@ class App {
         const chkShuffleOpt = document.getElementById('cfg-shuffle-options');
         const selCount = document.getElementById('cfg-question-count');
 
-        if (this.selectedMode === 'random') {
+        if (this.selectedMode === 'random' || this.selectedMode === 'exam') {
           if (chkShuffleQ) chkShuffleQ.checked = true;
           if (chkShuffleOpt) chkShuffleOpt.checked = true;
         } else if (this.selectedMode === 'random_50') {
@@ -1525,9 +1690,6 @@ class App {
         } else if (this.selectedMode === 'quick') {
           if (chkShuffleQ) chkShuffleQ.checked = true;
           if (selCount) selCount.value = '10';
-        } else if (this.selectedMode === 'exam') {
-          if (chkShuffleQ) chkShuffleQ.checked = true;
-          if (chkShuffleOpt) chkShuffleOpt.checked = true;
         }
       });
     });
@@ -1558,7 +1720,6 @@ class App {
       });
     });
 
-    // Result Screen Buttons
     document.getElementById('btn-retry-same-quiz').addEventListener('click', () => {
       if (this.lastQuizConfig) {
         this.startQuizSession(this.lastQuizConfig);
@@ -1583,7 +1744,6 @@ class App {
       this.switchScreen('home');
     });
 
-    // Result filter tabs
     document.querySelectorAll('.review-filter-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.review-filter-btn').forEach(b => b.classList.remove('active'));
@@ -1595,9 +1755,18 @@ class App {
   }
 }
 
-// Instantiate on DOM ready
+// Instantiate on DOM ready (or immediately if DOM is already loaded during Vite HMR)
 if (typeof document !== 'undefined') {
-  document.addEventListener('DOMContentLoaded', () => {
+  const mountApp = () => {
+    store.init();
+    if (window.app && window.app.quizEngine) {
+      window.app.quizEngine.clearTimer();
+    }
     window.app = new App();
-  });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mountApp);
+  } else {
+    mountApp();
+  }
 }

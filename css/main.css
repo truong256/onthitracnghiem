@@ -292,23 +292,6 @@ body.quiz-mode .top-navbar {
   color: #111827;
 }
 
-.btn-audio-toggle {
-  background: #f3f4f6;
-  color: #4b5563;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-sm);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--border-medium);
-  font-size: 16px;
-}
-
-.btn-audio-toggle:hover {
-  background: #e5e7eb;
-}
-
 /* =======================================================
    2. QUIZ SCREEN MAIN CONTENT AREA (Bám sát ảnh 1, 2, 3)
    ======================================================= */
@@ -607,12 +590,7 @@ body.quiz-mode .top-navbar {
   border-color: #9ca3af;
 }
 
-.btn-tf.selected-true {
-  background: #2563eb;
-  border-color: #2563eb;
-  color: #ffffff;
-}
-
+.btn-tf.selected-true,
 .btn-tf.selected-false {
   background: #2563eb;
   border-color: #2563eb;
@@ -684,6 +662,161 @@ body.quiz-mode .top-navbar {
   border: 1px solid #fca5a5;
 }
 
+/* Text-input True / False Mode (Vietnamese diacritics required) */
+.tf-input-group {
+  flex-shrink: 0;
+  width: 185px;
+}
+
+.tf-text-input {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #0f172a;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 6px;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.tf-text-input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+}
+
+.tf-text-input.is-correct {
+  border-color: #16a34a !important;
+  background: #f0fdf4 !important;
+  color: #15803d !important;
+  font-weight: 700;
+}
+
+.tf-text-input.is-wrong {
+  border-color: #dc2626 !important;
+  background: #fef2f2 !important;
+  color: #b91c1c !important;
+  font-weight: 600;
+}
+
+/* Drag & Drop Grid Slots Mode (matching Phân tích và quản lý yêu cầu reference photo) */
+.dd-grid-slots-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin-top: 12px;
+  width: 100%;
+}
+
+.dd-grid-pool-bar {
+  background: #f1f3f6;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 16px 20px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  transition: var(--transition);
+}
+
+.dd-grid-pool-bar.drag-hover {
+  background: #eff6ff;
+  border-color: #2563eb;
+  border-style: dashed;
+}
+
+.dd-grid-chips-container {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px 12px;
+  width: 100%;
+}
+
+.dd-grid-chip {
+  background: #e8f1ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  color: #1d4ed8;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 7px 14px;
+  box-shadow: none;
+}
+
+.dd-grid-chip:hover {
+  background: #dbeafe;
+  border-color: #3b82f6;
+}
+
+.dd-grid-chip.selected {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+}
+
+.dd-grid-slots-container {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  width: 100%;
+}
+
+.dd-grid-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-grid-slot-label {
+  font-size: 14px;
+  font-weight: 700;
+  color: #1f2937;
+  padding-left: 2px;
+}
+
+.dd-grid-drop-box {
+  width: 100%;
+  min-height: 112px;
+  background: #f8fafc;
+  border: 1.5px dashed #cbd5e1;
+  border-radius: 6px;
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.dd-grid-slots-wrapper.has-selection .dd-grid-drop-box {
+  border-color: #3b82f6;
+  background: #f0f7ff;
+}
+
+.dd-grid-drop-box.filled {
+  background: #ffffff;
+  border-style: solid;
+  border-color: #93c5fd;
+  padding: 12px 14px;
+}
+
+.dd-grid-drop-box .dd-grid-chip.placed {
+  width: auto;
+  max-width: 100%;
+  background: #e8f1ff;
+  border: 1px solid #93c5fd;
+  color: #1d4ed8;
+  padding: 8px 14px;
+  font-size: 13.5px;
+  font-weight: 500;
+  gap: 10px;
+}
+
 /* Missed correct option in Multiple Choice */
 .answer-card.eval-missed {
   border: 2px dashed #16a34a !important;
@@ -700,39 +833,23 @@ body.quiz-mode .top-navbar {
   background-color: #dcfce7 !important;
 }
 
-/* Inline Check / Action Buttons */
-.btn-check-inline {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  background: #2563eb;
-  color: #ffffff;
-  font-size: 13.5px;
-  font-weight: 600;
-  padding: 9px 20px;
-  border-radius: 6px;
-  border: none;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  box-shadow: 0 2px 4px rgba(37, 99, 235, 0.2);
+.option-feedback-tag {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
-.btn-check-inline:hover {
-  background: #1d4ed8;
-  transform: translateY(-1px);
+.option-feedback-tag.correct {
+  color: #16a34a;
 }
 
-.btn-check-inline.checked {
-  background: #10b981;
-  cursor: default;
-  box-shadow: none;
+.option-feedback-tag.wrong {
+  color: #dc2626;
 }
 
-.btn-check-inline:disabled {
-  background: #94a3b8;
-  cursor: not-allowed;
-  opacity: 0.7;
+.option-feedback-tag.missed {
+  color: #15803d;
 }
 
 .mc-action-bar {
@@ -1644,6 +1761,19 @@ body.quiz-mode .top-navbar {
     grid-template-columns: 1fr 1fr;
     gap: 8px;
     width: 100%;
+  }
+
+  .tf-input-group {
+    width: 100%;
+  }
+
+  .dd-grid-slots-container {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .dd-grid-drop-box {
+    min-height: 86px;
   }
 
   .btn-tf {

@@ -4,15 +4,7 @@
  * Supports instant check evaluation & answer feedback.
  */
 
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
+import { escapeHtml } from './quizEngine.js';
 
 export class DragDropEngine {
   constructor(containerEl, onAnswerChanged, options = {}) {
@@ -33,9 +25,189 @@ export class DragDropEngine {
 
     if (question.type === 'drag_drop_columns') {
       this.renderColumnsMode();
+    } else if (question.layout === 'grid_slots') {
+      this.renderGridSlotsMode();
     } else {
       this.renderStandardMode();
     }
+  }
+
+  // --- GRID SLOTS MODE: Centered chip tray on top + 2-column side-by-side drop boxes below ---
+  renderGridSlotsMode() {
+    const q = this.question;
+    const pairs = q.pairs || [];
+    const pool = [...(q.optionsPool || pairs.map(p => p.correctAnswer))];
+
+    const placedValues = Object.values(this.currentState).filter(Boolean);
+    const remainingPlaced = [...placedValues];
+    const availablePool = pool.filter(chip => {
+      const index = remainingPlaced.indexOf(chip);
+      if (index === -1) return true;
+      remainingPlaced.splice(index, 1);
+      return false;
+    });
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'dd-grid-slots-wrapper';
+    if (this.selectedChip) {
+      wrapper.classList.add('has-selection');
+    }
+
+    // If checked/evaluated: show top summary banner
+    if (this.isChecked && this.evalRes) {
+      const banner = document.createElement('div');
+      const isAllCorrect = this.evalRes.isCorrect;
+      const correctCount = this.evalRes.correctPairs !== undefined
+        ? this.evalRes.correctPairs
+        : (this.evalRes.pairResults ? this.evalRes.pairResults.filter(p => p.isCorrect).length : 0);
+
+      banner.className = `dd-eval-banner ${isAllCorrect ? 'eval-correct' : 'eval-wrong'}`;
+      banner.innerHTML = `
+        <div class="dd-eval-banner-header">
+          <span class="dd-eval-icon">${isAllCorrect ? '✓' : '✗'}</span>
+          <span class="dd-eval-title">${isAllCorrect ? 'Chính xác hoàn toàn!' : 'Chưa chính xác!'}</span>
+          <span class="dd-eval-score">(Ghép đúng ${correctCount}/${pairs.length} vị trí)</span>
+        </div>
+        ${!isAllCorrect ? '<div class="dd-eval-note">Các ô chưa chính xác được đánh dấu đỏ kèm đáp án đúng đối chiếu bên dưới.</div>' : ''}
+      `;
+      wrapper.appendChild(banner);
+    }
+
+    // 1. TOP: Centered light-gray pool tray with soft-blue pill chips (matching reference photo)
+    const poolBar = document.createElement('div');
+    poolBar.className = 'dd-grid-pool-bar';
+
+    const chipsContainer = document.createElement('div');
+    chipsContainer.className = 'dd-grid-chips-container';
+
+    if (availablePool.length === 0) {
+      chipsContainer.innerHTML = '<div class="dd-empty-pool"><span class="text-correct" style="font-weight: 700; margin-right: 6px;">✓</span>Đã xếp hết các thẻ vào ô!</div>';
+    } else {
+      availablePool.forEach((chipText) => {
+        const chip = document.createElement('div');
+        const isSelected = this.selectedChip === chipText;
+        chip.className = `dd-chip dd-grid-chip ${isSelected ? 'selected' : ''}`;
+        chip.draggable = !this.isReadOnly;
+        chip.dataset.value = chipText;
+        chip.innerHTML = `<span class="chip-text">${escapeHtml(chipText)}</span>`;
+
+        if (!this.isReadOnly) {
+          this.attachChipDragEvents(chip, chipText, 'pool');
+          chip.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.toggleChipSelection(chipText);
+          });
+        }
+
+        chipsContainer.appendChild(chip);
+      });
+    }
+
+    poolBar.appendChild(chipsContainer);
+    if (!this.isReadOnly) {
+      this.attachPoolDropEvents(poolBar);
+    }
+
+    // 2. BOTTOM: Side-by-side numbered drop cards: "1) (1)" | "2) (2)"
+    const slotsGrid = document.createElement('div');
+    slotsGrid.className = 'dd-grid-slots-container';
+
+    pairs.forEach((pair, idx) => {
+      const targetId = pair.id || `pair-${idx + 1}`;
+      const placedVal = this.currentState[targetId] || null;
+
+      const slotCard = document.createElement('div');
+      slotCard.className = 'dd-grid-slot-card';
+
+      const slotLabel = document.createElement('div');
+      slotLabel.className = 'dd-grid-slot-label';
+      slotLabel.textContent = `${idx + 1}) ${pair.prompt}`;
+
+      const dropBox = document.createElement('div');
+      dropBox.className = `dd-drop-slot dd-grid-drop-box ${placedVal ? 'filled' : 'empty'}`;
+      dropBox.dataset.targetId = targetId;
+
+      let isPairCorrect = false;
+      let hasEval = false;
+      if (this.isChecked && this.evalRes && Array.isArray(this.evalRes.pairResults)) {
+        hasEval = true;
+        const pairRes = this.evalRes.pairResults.find(p => p.id === targetId);
+        isPairCorrect = pairRes ? pairRes.isCorrect : false;
+        dropBox.classList.add(isPairCorrect ? 'eval-correct' : 'eval-wrong');
+      }
+
+      if (placedVal) {
+        const filledChip = document.createElement('div');
+        filledChip.className = 'dd-chip dd-grid-chip placed';
+        if (hasEval) {
+          filledChip.classList.add(isPairCorrect ? 'eval-correct' : 'eval-wrong');
+        }
+        filledChip.draggable = !this.isReadOnly;
+
+        let chipActionHtml = '';
+        if (hasEval) {
+          chipActionHtml = `<span class="chip-eval-tag ${isPairCorrect ? 'correct' : 'wrong'}">${isPairCorrect ? '✓ Đúng' : '✗ Sai'}</span>`;
+        } else if (!this.isReadOnly) {
+          chipActionHtml = '<button type="button" class="chip-remove" title="Bỏ chọn (trả về danh sách)">×</button>';
+        }
+
+        filledChip.innerHTML = `
+          <span class="chip-text">${escapeHtml(placedVal)}</span>
+          ${chipActionHtml}
+        `;
+
+        if (!this.isReadOnly) {
+          const removeBtn = filledChip.querySelector('.chip-remove');
+          if (removeBtn) {
+            removeBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this.removePlacedItem(targetId);
+            });
+          }
+          this.attachChipDragEvents(filledChip, placedVal, targetId);
+        }
+        dropBox.appendChild(filledChip);
+      } else {
+        if (hasEval) {
+          dropBox.innerHTML = '<span style="color: #dc2626; font-size: 13px; font-weight: 600;">(Chưa ghép thẻ)</span>';
+        } else {
+          dropBox.innerHTML = '<span class="dd-slot-placeholder">Kéo và thả các đáp án vào đây</span>';
+        }
+      }
+
+      if (!this.isReadOnly) {
+        this.attachSlotEvents(dropBox, targetId);
+      }
+
+      slotCard.appendChild(slotLabel);
+      slotCard.appendChild(dropBox);
+
+      if (hasEval && !isPairCorrect) {
+        const hintDiv = document.createElement('div');
+        hintDiv.className = 'dd-pair-correct-feedback';
+        hintDiv.innerHTML = `
+          <span class="dd-feedback-arrow">➔</span>
+          <span class="dd-feedback-label">Đáp án đúng:</span>
+          <span class="dd-feedback-val">${escapeHtml(pair.correctAnswer)}</span>
+        `;
+        slotCard.appendChild(hintDiv);
+      }
+
+      slotsGrid.appendChild(slotCard);
+    });
+
+    wrapper.addEventListener('click', (e) => {
+      if (!e.target.closest('.dd-chip') && !e.target.closest('.dd-drop-slot')) {
+        if (this.selectedChip) {
+          this.selectedChip = null;
+          this.render(this.question, this.currentState);
+        }
+      }
+    });
+
+    wrapper.appendChild(poolBar);
+    wrapper.appendChild(slotsGrid);
+    this.container.appendChild(wrapper);
   }
 
   // --- STANDARD MODE: Statement with blank slots on left, chips on right ---

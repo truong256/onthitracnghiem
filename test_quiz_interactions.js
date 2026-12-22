@@ -24,8 +24,9 @@ for (const q of [single, multiple]) {
   const original = structuredClone(q);
   const shuffled = shuffleQuestionOptions(q, () => 0);
   assert.deepEqual(shuffled.options.map(o => o.content), ['two', 'three', 'one']);
-  assert.deepEqual(shuffled.options.map(o => o.key), ['A', 'B', 'C']);
-  assert.deepEqual(shuffled.correctAnswers, shuffled.options.filter(o => o.isCorrect).map(o => o.key));
+  assert.deepEqual(shuffled.options.map(o => o.visualKey), ['A', 'B', 'C']);
+  assert.deepEqual(shuffled.options.map(o => o.origKey), ['B', 'C', 'A']);
+  assert.deepEqual(new Set(shuffled.correctAnswers), new Set(shuffled.options.filter(o => o.isCorrect).map(o => o.origKey)));
   assert.deepEqual(q, original, 'shuffle must not mutate source questions');
   const correct = shuffled.type === 'single_choice' ? shuffled.correctAnswers[0] : shuffled.correctAnswers;
   assert.equal(new QuizEngine().evaluateQuestion(shuffled, correct).isCorrect, true);
@@ -88,7 +89,8 @@ for (const mode of ['quick', 'exam']) {
   const q = session.questions.find(item => item.options);
   const original = source.find(item => item.id === q.id);
   assert.notDeepEqual(q.options.map(o => o.content), original.options.map(o => o.content), `${mode} shuffles choices`);
-  assert.deepEqual(q.correctAnswers, q.options.filter(o => o.isCorrect).map(o => o.key));
+  assert.deepEqual(q.options.map(o => o.visualKey), original.options.map((_, idx) => String.fromCharCode(65 + idx)));
+  assert.deepEqual(new Set(q.correctAnswers), new Set(q.options.filter(o => o.isCorrect).map(o => o.origKey)));
   const answer = q.type === 'multiple_choice' ? q.correctAnswers : q.correctAnswers[0];
   session.setAnswer(q.id, answer);
   assert.equal(session.evaluateQuestion(q, answer).isCorrect, true);

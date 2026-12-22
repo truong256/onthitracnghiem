@@ -6,11 +6,12 @@
   <meta name="theme-color" content="#f3f4f6">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <title>Hệ Thống Ôn Luyện Trắc Nghiệm - Chủ Nghĩa Xã Hội Khoa Học</title>
-  <meta name="description" content="Website ôn luyện trắc nghiệm môn Chủ nghĩa Xã hội Khoa học với đầy đủ 235 câu hỏi thực tế 6 bài, hỗ trợ chọn đáp án, đúng/sai, kéo thả và ôn câu làm sai.">
+  <title>Hệ Thống Ôn Luyện Trắc Nghiệm - Phân Tích &amp; Quản Lý Yêu Cầu | Lịch Sử Đảng</title>
+  <meta name="description" content="Website ôn luyện trắc nghiệm các chủ đề Phân tích và quản lý yêu cầu, Lịch sử Đảng Cộng sản Việt Nam.">
   
   <link rel="stylesheet" href="/css/main.css">
   <link rel="stylesheet" href="/css/components.css">
+  <link rel="stylesheet" href="/css/history-party-quiz.css">
 </head>
 <body>
   <div id="app">
@@ -25,15 +26,16 @@
       </div>
 
       <!-- Center: Digital LED 7-Segment Timer (Hidden by default, only visible during Quiz) -->
-      <div class="digital-timer-container" id="digital-timer-container" style="display: none;">
-        <div class="digital-lcd-clock" id="digital-lcd-clock">
+      <div class="digital-timer-container" id="digital-timer-container">
+        <div class="digital-lcd-clock" id="digital-lcd-clock" style="display: none;">
           <span class="digital-lcd-digits" id="digital-clock-digits">15:00</span>
         </div>
       </div>
 
       <!-- Right: Action Buttons -->
       <div class="navbar-right-actions">
-        <button class="btn-nav-home" id="btn-goto-home" title="Về trang chủ chọn bài">Trang chủ</button>
+        <button class="btn-nav-home" id="btn-goto-subjects" title="Chọn chủ đề / môn học ôn luyện">Chọn môn</button>
+        <button class="btn-nav-home" id="btn-goto-home" title="Về danh sách bài của môn hiện tại">Trang chủ</button>
         <button class="btn-nav-home" id="btn-goto-admin" title="Quản lý ngân hàng câu hỏi">Quản trị</button>
         <button class="btn-submit-exam" id="btn-top-submit" style="display:none;">
           <span>NỘP BÀI</span>
@@ -151,15 +153,86 @@
             </div>
           </div>
 
-          <!-- Exercises Grid Header -->
-          <div class="dashboard-section-header">
-            <h2 class="section-title">Danh Sách Bài Ôn Luyện</h2>
-            <span style="font-size: 13.5px; color: #64748b;">Chọn bài và chế độ để bắt đầu</span>
+          <!-- STEP 1: SUBJECT / TOPIC SELECTION VIEW (Shown first when entering the website) -->
+          <div class="subjects-selector-view" id="subjects-selector-view">
+            <div class="dashboard-section-header">
+              <div>
+                <h2 class="section-title">Chọn Chủ Đề / Môn Học Ôn Luyện</h2>
+                <span class="section-subtitle">Vui lòng chọn môn học hoặc chủ đề bạn muốn ôn tập để truy cập bộ đề tương ứng</span>
+              </div>
+            </div>
+            <div class="subjects-grid" id="subjects-list-grid">
+              <!-- Default 2 Subject Cards -->
+              <div class="exercise-card subject-card card-random-50 is-primary-subject">
+                <div>
+                  <div class="subject-card-top">
+                    <div class="ex-card-avatar-pill ex-avatar-random50">📋</div>
+                    <span class="subject-code-pill">PT &amp; QLYC</span>
+                  </div>
+                  <span class="ex-badge-tag ex-badge-bai3">📘 BỘ ĐỀ ÔN TẬP (28 CÂU)</span>
+                  <h3 class="ex-card-title">PHÂN TÍCH VÀ QUẢN LÝ YÊU CẦU</h3>
+                  <p class="ex-card-desc">Bộ đề ôn luyện môn Phân tích và quản lý yêu cầu (Bài 1 - 28 câu hỏi: trắc nghiệm, điền Đúng/Sai có dấu tiếng Việt và kéo thả vào ô theo mẫu).</p>
+                </div>
+                <div>
+                  <div class="ex-meta-info">
+                    <span>📚 1 bài học</span>
+                    <span>📝 28 câu hỏi</span>
+                    <span>✅ Sẵn sàng</span>
+                  </div>
+                  <button class="ex-action-btn btn-start-random50-practice btn-select-subject" data-subject-id="phan-tich-quan-ly-yeu-cau">
+                    Vào Ôn Luyện Chủ Đề Này ➔
+                  </button>
+                </div>
+              </div>
+
+              <div class="exercise-card subject-card card-random-50 is-primary-subject">
+                <div>
+                  <div class="subject-card-top">
+                    <div class="ex-card-avatar-pill ex-avatar-random50">🚩</div>
+                    <span class="subject-code-pill">LỊCH SỬ ĐẢNG</span>
+                  </div>
+                  <span class="ex-badge-tag ex-badge-bai1">📕 BỘ ĐỀ TRẮC NGHIỆM (246 CÂU)</span>
+                  <h3 class="ex-card-title">LỊCH SỬ ĐẢNG CỘNG SẢN VIỆT NAM</h3>
+                  <p class="ex-card-desc">Bộ đề ôn luyện môn Lịch sử Đảng Cộng sản Việt Nam (Bài 1 – Bài 6: 246 câu hỏi trích xuất từ tài liệu gốc, giao diện thi máy tính chuyên biệt).</p>
+                </div>
+                <div>
+                  <div class="ex-meta-info">
+                    <span>📚 6 bài học</span>
+                    <span>📝 246 câu hỏi</span>
+                    <span>✅ Sẵn sàng</span>
+                  </div>
+                  <button class="ex-action-btn btn-start-random50-practice btn-select-subject" data-subject-id="lich-su-dang">
+                    Vào Ôn Luyện Chủ Đề Này ➔
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <!-- Exercises Cards Grid -->
-          <div class="exercises-grid" id="exercises-list-grid">
-            <!-- Dynamic Exercise Cards rendered by JS -->
+          <!-- STEP 2: EXERCISES VIEW FOR SELECTED SUBJECT -->
+          <div class="subject-exercises-view" id="subject-exercises-view" style="display: none;">
+            <!-- Active Subject Banner -->
+            <div class="active-subject-banner" id="active-subject-banner">
+              <div class="active-subject-info">
+                <span class="active-subject-badge" id="active-subject-badge">CHỦ ĐỀ ĐANG CHỌN</span>
+                <h2 class="active-subject-title" id="active-subject-title">CHỦ NGHĨA XÃ HỘI &amp; TRIẾT HỌC MÁC - LÊNIN</h2>
+                <p class="active-subject-desc" id="active-subject-desc">Chọn bài học và chế độ để bắt đầu làm bài trắc nghiệm</p>
+              </div>
+              <button class="btn-change-subject" id="btn-change-subject" title="Quay lại màn hình chọn môn học / chủ đề khác">
+                ← Đổi Chủ Đề / Môn Học
+              </button>
+            </div>
+
+            <!-- Exercises Grid Header -->
+            <div class="dashboard-section-header">
+              <h2 class="section-title">Danh Sách Bài Ôn Luyện</h2>
+              <span class="section-subtitle">Chọn bài và chế độ để bắt đầu</span>
+            </div>
+
+            <!-- Exercises Cards Grid -->
+            <div class="exercises-grid" id="exercises-list-grid">
+              <!-- Dynamic Exercise Cards rendered by JS -->
+            </div>
           </div>
 
         </div>
@@ -361,7 +434,6 @@
         <div class="config-toggles-grid">
           <label class="config-toggle-item" title="Đảo ngẫu nhiên thứ tự các câu hỏi">
             <input type="checkbox" id="cfg-shuffle-questions" checked>
-            <span class="toggle-box"></span>
             <div class="toggle-label-group">
               <span class="toggle-main-title">Trộn thứ tự câu hỏi</span>
               <span class="toggle-sub-desc">Đảo ngẫu nhiên vị trí các câu hỏi khi bắt đầu lượt mới</span>
@@ -369,7 +441,6 @@
           </label>
           <label class="config-toggle-item" title="Đảo vị trí các phương án A/B/C/D nhưng giữ nguyên đáp án đúng">
             <input type="checkbox" id="cfg-shuffle-options" checked>
-            <span class="toggle-box"></span>
             <div class="toggle-label-group">
               <span class="toggle-main-title">Trộn vị trí đáp án (A/B/C/D)</span>
               <span class="toggle-sub-desc">Đảo vị trí các lựa chọn để tránh học vẹt vị trí chữ cái</span>

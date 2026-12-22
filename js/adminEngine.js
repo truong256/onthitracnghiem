@@ -3,17 +3,18 @@
  * Manage questions, edit red answers, fix needs_review questions, add/delete, export/import JSON
  */
 import { store } from './store.js';
-import { INITIAL_QUIZ_DATA } from './data.js';
+import { escapeHtml } from './quizEngine.js';
 
-function escapeHtml(str) {
-  if (str === null || str === undefined) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
+const QUESTION_TYPE_LABELS = {
+  single_choice: 'Trắc nghiệm 1 đáp án',
+  multiple_choice: 'Chọn nhiều đáp án',
+  fill_blank: 'Điền từ vào chỗ trống',
+  matching: 'Nối cột khái niệm',
+  table_completion: 'Điền đáp án vào bảng',
+  true_false_group: 'Đúng / Sai theo nhóm',
+  drag_drop: 'Kéo thả điền khuyết',
+  drag_drop_columns: 'Kéo thả phân loại cột'
+};
 
 export class AdminEngine {
   constructor(containerEl, onDataUpdated) {
@@ -28,8 +29,14 @@ export class AdminEngine {
   render() {
     this.container.innerHTML = '';
 
+    const subjects = store.getSubjects();
+    const currentSubject = store.getCurrentSubject();
     const exercises = store.getExercises();
-    const currentEx = exercises.find(e => e.id === this.currentExerciseId) || exercises[0];
+    let currentEx = exercises.find(e => e.id === this.currentExerciseId);
+    if (!currentEx && exercises.length > 0) {
+      currentEx = exercises[0];
+      this.currentExerciseId = currentEx.id;
+    }
 
     // Filter questions
     let questions = currentEx ? currentEx.questions : [];
@@ -38,10 +45,10 @@ export class AdminEngine {
     }
     if (this.searchKeyword.trim()) {
       const kw = this.searchKeyword.toLowerCase().trim();
-      questions = questions.filter(q => 
-        q.content.toLowerCase().includes(kw) || 
-        q.header.toLowerCase().includes(kw) ||
-        (q.options && q.options.some(o => o.content.toLowerCase().includes(kw)))
+      questions = questions.filter(q =>
+        (q.content || '').toLowerCase().includes(kw) ||
+        (q.header || '').toLowerCase().includes(kw) ||
+        (q.options && q.options.some(o => (o.content || '').toLowerCase().includes(kw)))
       );
     }
 
@@ -53,17 +60,35 @@ export class AdminEngine {
     toolbar.className = 'admin-toolbar';
     toolbar.innerHTML = `
       <div class="admin-toolbar-left">
-        <h2 class="admin-title">Quản Trị & Chỉnh Sửa Ngân Hàng Câu Hỏi</h2>
-        <p class="admin-desc">Chỉnh sửa nội dung, phương án, đáp án đúng (tô đỏ), thêm/xóa câu hỏi và quản lý dữ liệu ôn luyện.</p>
+        <h2 class="admin-title">Quản Trị Chủ Đề &amp; Ngân Hàng Câu Hỏi</h2>
+        <p class="admin-desc">Chọn chủ đề/môn học, thêm bài học mới, chỉnh sửa phương án, đáp án đúng và nhập/xuất dữ liệu JSON.</p>
       </div>
       <div class="admin-toolbar-actions">
+        <button class="btn-admin btn-primary" id="btn-add-subject">+ Thêm Chủ Đề / Môn Mới</button>
         <button class="btn-admin btn-backup" id="btn-export-json">Xuất JSON</button>
         <label class="btn-admin btn-restore" for="input-import-json">
           Nhập JSON
           <input type="file" id="input-import-json" accept=".json" style="display:none;">
         </label>
-        <button class="btn-admin btn-danger" id="btn-reset-default">Khôi Phục Gốc (Docx)</button>
+        <button class="btn-admin btn-danger" id="btn-clear-all-questions">Xóa Hết Câu Hỏi</button>
       </div>
+    `;
+
+    // Subject Selector Bar
+    const subjectBar = document.createElement('div');
+    subjectBar.className = 'admin-subject-bar';
+    subjectBar.innerHTML = `
+      <div class="admin-subject-select-wrap">
+        <label for="admin-subject-select" class="admin-subject-label">📚 Chủ đề / Môn học đang quản lý:</label>
+        <select id="admin-subject-select" class="admin-select admin-subject-select">
+          ${subjects.map(s => `
+            <option value="${escapeHtml(s.id)}" ${s.id === currentSubject.id ? 'selected' : ''}>
+              ${escapeHtml(s.title)} (${s.exerciseCount} bài - ${s.questionCount} câu)
+            </option>
+          `).join('')}
+        </select>
+      </div>
+      <button class="btn-admin btn-secondary" id="btn-add-exercise">+ Thêm Bài Học Vào Môn Này</button>
     `;
 
     // Filters and Exercise Selector
@@ -85,7 +110,7 @@ export class AdminEngine {
         ${exerciseTabsHtml}
       </div>
       <div class="admin-search-group">
-        <input type="text" id="admin-search-input" class="admin-search-input" placeholder="Tìm kiếm câu hỏi..." value="${this.searchKeyword}">
+        <input type="text" id="admin-search-input" class="admin-search-input" placeholder="Tìm kiếm câu hỏi..." value="${escapeHtml(this.searchKeyword)}">
         <label class="admin-checkbox-label">
           <input type="checkbox" id="admin-filter-review" ${this.filterNeedsReview ? 'checked' : ''}>
           <span>Chỉ xem câu cần duyệt (needs_review)</span>
@@ -105,18 +130,10 @@ export class AdminEngine {
         </div>
       `;
     } else {
-      questions.forEach((q, idx) => {
+      questions.forEach((q) => {
         const card = document.createElement('div');
         card.className = `admin-q-card ${q.needsReview ? 'needs-review' : ''}`;
-        
-        let typeLabel = 'Trắc nghiệm 1 đáp án';
-        if (q.type === 'multiple_choice') typeLabel = 'Chọn nhiều đáp án';
-        else if (q.type === 'fill_blank') typeLabel = 'Điền từ vào chỗ trống';
-        else if (q.type === 'matching') typeLabel = 'Nối cột khái niệm';
-        else if (q.type === 'table_completion') typeLabel = 'Điền đáp án vào bảng';
-        else if (q.type === 'true_false_group') typeLabel = 'Đúng / Sai theo nhóm';
-        else if (q.type === 'drag_drop') typeLabel = 'Kéo thả điền khuyết';
-        else if (q.type === 'drag_drop_columns') typeLabel = 'Kéo thả phân loại cột';
+        const typeLabel = QUESTION_TYPE_LABELS[q.type] || 'Trắc nghiệm 1 đáp án';
 
         let answersPreviewHtml = '';
         if (q.options) {
@@ -237,9 +254,44 @@ export class AdminEngine {
     }
 
     wrapper.appendChild(toolbar);
+    wrapper.appendChild(subjectBar);
     wrapper.appendChild(filtersBar);
     wrapper.appendChild(listSection);
     this.container.appendChild(wrapper);
+
+    // Subject selector & Add Subject/Exercise listeners
+    subjectBar.querySelector('#admin-subject-select').addEventListener('change', (e) => {
+      const subj = store.setCurrentSubject(e.target.value);
+      this.currentExerciseId = (subj.exercises && subj.exercises[0]) ? subj.exercises[0].id : '';
+      this.render();
+      this.onDataUpdated();
+    });
+
+    toolbar.querySelector('#btn-add-subject').addEventListener('click', () => {
+      const title = prompt('Nhập tên Chủ đề / Môn học mới (ví dụ: Pháp luật đại cương):');
+      if (!title || !title.trim()) return;
+      const code = prompt('Nhập mã viết tắt môn học (ví dụ: PLĐC):', 'MÔN MỚI') || 'MÔN MỚI';
+      const description = prompt('Nhập mô tả ngắn cho môn học:', `Bộ đề ôn tập môn ${title.trim()}`) || '';
+      const created = store.addSubject({ title, code, description });
+      if (created) {
+        store.setCurrentSubject(created.id);
+        this.currentExerciseId = created.exercises[0].id;
+        this.render();
+        this.onDataUpdated();
+      }
+    });
+
+    subjectBar.querySelector('#btn-add-exercise').addEventListener('click', () => {
+      const title = prompt(`Nhập tên Bài học mới cho môn "${currentSubject.title}":`);
+      if (!title || !title.trim()) return;
+      const description = prompt('Nhập mô tả bài học:', `Bộ câu hỏi ôn tập ${title.trim()}`) || '';
+      const createdEx = store.addExercise(currentSubject.id, { title, description });
+      if (createdEx) {
+        this.currentExerciseId = createdEx.id;
+        this.render();
+        this.onDataUpdated();
+      }
+    });
 
     // Event Listeners for Filters & Actions
     filtersBar.querySelectorAll('.admin-tab-btn').forEach(btn => {
@@ -269,17 +321,30 @@ export class AdminEngine {
       this.importJsonFile(e.target.files[0]);
     });
 
-    toolbar.querySelector('#btn-reset-default').addEventListener('click', () => {
-      if (confirm('Khôi phục lại toàn bộ dữ liệu gốc từ các file docx? Mọi thay đổi chỉnh sửa thủ công sẽ được reset.')) {
-        store.resetToDefault();
+    toolbar.querySelector('#btn-clear-all-questions').addEventListener('click', () => {
+      if (confirm('Bạn có chắc chắn muốn xóa toàn bộ câu hỏi trong tất cả các bài học không?')) {
+        store.clearAllQuestions();
         this.render();
         this.onDataUpdated();
-        alert('Đã khôi phục thành công toàn bộ dữ liệu câu hỏi gốc!');
+        alert('Đã xóa sạch toàn bộ câu hỏi trong ngân hàng đề!');
       }
     });
 
     filtersBar.querySelector('#btn-add-new-q').addEventListener('click', () => {
-      this.openAddNewModal(currentEx.id);
+      let targetExId = currentEx ? currentEx.id : null;
+      if (!targetExId) {
+        const createdEx = store.addExercise(currentSubject.id, {
+          title: `${currentSubject.title} - BÀI 1`,
+          description: `Bộ câu hỏi ôn tập ${currentSubject.title} - Bài 1`
+        });
+        if (createdEx) {
+          targetExId = createdEx.id;
+          this.currentExerciseId = targetExId;
+        }
+      }
+      if (targetExId) {
+        this.openAddNewModal(targetExId);
+      }
     });
   }
 
@@ -341,17 +406,17 @@ export class AdminEngine {
 
           <div class="form-group">
             <label>Nội dung câu hỏi:</label>
-            <textarea id="edit-q-content" class="admin-textarea" rows="3">${q.content}</textarea>
+            <textarea id="edit-q-content" class="admin-textarea" rows="3">${escapeHtml(q.content)}</textarea>
           </div>
 
           <div class="form-group">
             <label>Lời giải &amp; Ghi chú kiến thức:</label>
-            <textarea id="edit-q-explanation" class="admin-textarea" rows="2" placeholder="Nhập lời giải hoặc kiến thức trọng tâm...">${q.explanation || ''}</textarea>
+            <textarea id="edit-q-explanation" class="admin-textarea" rows="2" placeholder="Nhập lời giải hoặc kiến thức trọng tâm...">${escapeHtml(q.explanation || '')}</textarea>
           </div>
 
           <div class="form-group">
             <label>Gợi ý / Ghi chú (Ví dụ: "Sinh viên chọn 2 phương án đúng nhất"):</label>
-            <input type="text" id="edit-q-note" class="admin-input" value="${q.instructionNote || ''}">
+            <input type="text" id="edit-q-note" class="admin-input" value="${escapeHtml(q.instructionNote || '')}">
           </div>
 
           <div id="edit-options-container" class="form-group">
@@ -392,7 +457,7 @@ export class AdminEngine {
             ${opts.map((opt, i) => `
               <div class="edit-opt-row">
                 <span class="opt-label">${opt.key}</span>
-                <input type="text" class="admin-input edit-opt-text" data-index="${i}" value="${opt.content.replace(/"/g, '&quot;')}" placeholder="Nội dung phương án ${opt.key}">
+                <input type="text" class="admin-input edit-opt-text" data-index="${i}" value="${escapeHtml(opt.content)}" placeholder="Nội dung phương án ${opt.key}">
                 <label class="correct-toggle-label">
                   <input type="${type === 'single_choice' ? 'radio' : 'checkbox'}" name="correct-opt" class="edit-opt-correct" data-index="${i}" ${opt.isCorrect ? 'checked' : ''}>
                   <span>Đúng (Đỏ)</span>
@@ -415,7 +480,7 @@ export class AdminEngine {
             ${items.map((it, i) => `
               <div class="edit-tf-row">
                 <span class="tf-label">${it.order}.</span>
-                <input type="text" class="admin-input edit-tf-stmt" data-index="${i}" value="${it.statement.replace(/"/g, '&quot;')}" placeholder="Nhận định ${it.order}">
+                <input type="text" class="admin-input edit-tf-stmt" data-index="${i}" value="${escapeHtml(it.statement)}" placeholder="Nhận định ${it.order}">
                 <select class="admin-select edit-tf-ans" data-index="${i}">
                   <option value="Đúng" ${it.correctAnswer === 'Đúng' ? 'selected' : ''}>Đúng</option>
                   <option value="Sai" ${it.correctAnswer === 'Sai' ? 'selected' : ''}>Sai</option>
@@ -436,9 +501,9 @@ export class AdminEngine {
           <div class="edit-dd-list">
             ${pairs.map((p, i) => `
               <div class="edit-dd-row">
-                <input type="text" class="admin-input edit-dd-prompt" data-index="${i}" value="${p.prompt.replace(/"/g, '&quot;')}" placeholder="Phát biểu ${i+1} có chỗ trống _____">
+                <input type="text" class="admin-input edit-dd-prompt" data-index="${i}" value="${escapeHtml(p.prompt)}" placeholder="Phát biểu ${i + 1} có chỗ trống _____">
                 <span class="dd-arrow">➔</span>
-                <input type="text" class="admin-input edit-dd-ans" data-index="${i}" value="${p.correctAnswer.replace(/"/g, '&quot;')}" placeholder="Đáp án đúng">
+                <input type="text" class="admin-input edit-dd-ans" data-index="${i}" value="${escapeHtml(p.correctAnswer)}" placeholder="Đáp án đúng">
               </div>
             `).join('')}
           </div>
@@ -449,12 +514,12 @@ export class AdminEngine {
         ];
         optionsContainer.innerHTML = `
           <label>Các chỗ trống & Đáp án đúng tương đương (ngăn cách bằng dấu phẩy):</label>
-          <div class="edit-fb-list" style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="edit-fb-list">
             ${blanks.map((b, i) => `
-              <div class="edit-fb-row" style="display: flex; gap: 8px; align-items: center;">
-                <span class="tf-label">${i+1}.</span>
-                <input type="text" class="admin-input edit-fb-label" data-index="${i}" value="${(b.label || '').replace(/"/g, '&quot;')}" placeholder="Mô tả chỗ trống">
-                <input type="text" class="admin-input edit-fb-answers" data-index="${i}" value="${((b.acceptedAnswers || []).join(', ')).replace(/"/g, '&quot;')}" placeholder="Đáp án đúng (ví dụ: 1848, năm 1848)">
+              <div class="edit-fb-row">
+                <span class="tf-label">${i + 1}.</span>
+                <input type="text" class="admin-input edit-fb-label" data-index="${i}" value="${escapeHtml(b.label || '')}" placeholder="Mô tả chỗ trống">
+                <input type="text" class="admin-input edit-fb-answers" data-index="${i}" value="${escapeHtml((b.acceptedAnswers || []).join(', '))}" placeholder="Đáp án đúng (ví dụ: 1848, năm 1848)">
               </div>
             `).join('')}
           </div>
@@ -467,12 +532,12 @@ export class AdminEngine {
         ];
         optionsContainer.innerHTML = `
           <label>Các cặp ghép đôi (Cột A ➔ Cột B):</label>
-          <div class="edit-matching-list" style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="edit-matching-list">
             ${pairs.map((p, i) => `
-              <div class="edit-matching-row" style="display: flex; gap: 8px; align-items: center;">
-                <input type="text" class="admin-input edit-match-left" data-index="${i}" value="${(p.left || '').replace(/"/g, '&quot;')}" placeholder="Cột A (Ví dụ: Karl Marx)">
+              <div class="edit-matching-row">
+                <input type="text" class="admin-input edit-match-left" data-index="${i}" value="${escapeHtml(p.left || '')}" placeholder="Cột A (Ví dụ: Karl Marx)">
                 <span class="dd-arrow">➔</span>
-                <input type="text" class="admin-input edit-match-right" data-index="${i}" value="${(p.right || '').replace(/"/g, '&quot;')}" placeholder="Cột B (Ví dụ: Tác phẩm Tuyên ngôn)">
+                <input type="text" class="admin-input edit-match-right" data-index="${i}" value="${escapeHtml(p.right || '')}" placeholder="Cột B (Ví dụ: Tác phẩm Tuyên ngôn)">
               </div>
             `).join('')}
           </div>
@@ -493,14 +558,14 @@ export class AdminEngine {
         });
         optionsContainer.innerHTML = `
           <label>Tiêu đề các cột bảng (ngăn cách bởi dấu phẩy):</label>
-          <input type="text" class="admin-input edit-tbl-headers" value="${headers.join(', ').replace(/"/g, '&quot;')}" style="margin-bottom: 8px;">
+          <input type="text" class="admin-input edit-tbl-headers" value="${escapeHtml(headers.join(', '))}">
           <label>Các ô cần điền trong bảng:</label>
-          <div class="edit-tbl-cells-list" style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="edit-tbl-cells-list">
             ${flatCells.map((c, i) => `
-              <div class="edit-tbl-cell-row" style="display: flex; gap: 8px; align-items: center;">
+              <div class="edit-tbl-cell-row">
                 <span class="tf-label">Ô [${c.row},${c.col}]</span>
-                <input type="text" class="admin-input edit-tbl-prompt" data-index="${i}" value="${(c.placeholder || c.id || '').replace(/"/g, '&quot;')}" placeholder="Mô tả ô">
-                <input type="text" class="admin-input edit-tbl-answers" data-index="${i}" value="${((c.acceptedAnswers || []).join(', ')).replace(/"/g, '&quot;')}" placeholder="Đáp án đúng (ngăn cách phẩy)">
+                <input type="text" class="admin-input edit-tbl-prompt" data-index="${i}" value="${escapeHtml(c.placeholder || c.id || '')}" placeholder="Mô tả ô">
+                <input type="text" class="admin-input edit-tbl-answers" data-index="${i}" value="${escapeHtml((c.acceptedAnswers || []).join(', '))}" placeholder="Đáp án đúng (ngăn cách phẩy)">
               </div>
             `).join('')}
           </div>
@@ -513,11 +578,11 @@ export class AdminEngine {
 
         optionsContainer.innerHTML = `
           <label>Phân loại 2 cột (Nhập các mục của mỗi cột, mỗi dòng 1 mục):</label>
-          <div class="edit-cols-list" style="display: flex; gap: 12px; margin-top: 8px;">
+          <div class="edit-cols-list">
             ${cols.map((c, i) => `
-              <div style="flex: 1; display: flex; flex-direction: column; gap: 6px;">
-                <input type="text" class="admin-input edit-col-title" data-index="${i}" value="${c.title.replace(/"/g, '&quot;')}" placeholder="Tiêu đề Cột ${i+1}">
-                <textarea class="admin-textarea edit-col-items" data-index="${i}" rows="5" placeholder="Các mục đúng (mỗi dòng 1 mục)">${(c.correctItems || []).join('\n')}</textarea>
+              <div class="edit-col-group">
+                <input type="text" class="admin-input edit-col-title" data-index="${i}" value="${escapeHtml(c.title)}" placeholder="Tiêu đề Cột ${i + 1}">
+                <textarea class="admin-textarea edit-col-items" data-index="${i}" rows="5" placeholder="Các mục đúng (mỗi dòng 1 mục)">${escapeHtml((c.correctItems || []).join('\n'))}</textarea>
               </div>
             `).join('')}
           </div>

@@ -265,7 +265,8 @@ export class StatsEngine {
       totalCount: document.getElementById('stat-total-count'),
       statusDot: document.getElementById('stats-status-dot'),
       statusLabel: document.getElementById('stats-status-label'),
-      connectionStatus: document.getElementById('stats-connection-status')
+      connectionStatus: document.getElementById('stats-connection-status'),
+      navbarPresence: document.getElementById('online-presence')
     };
 
     if (this.dom.todayDate) {
@@ -530,6 +531,13 @@ export class StatsEngine {
         this.dom.connectionStatus.title = 'Hệ thống đang hoạt động ở chế độ ngoại tuyến';
       }
     }
+
+    if (this.dom.navbarPresence) {
+      this.dom.navbarPresence.dataset.state = status === 'live' ? 'connected' : (status === 'connecting' ? 'connecting' : 'unavailable');
+      if (status !== 'live') {
+        this.dom.navbarPresence.textContent = `Online: ${label.toLowerCase()}`;
+      }
+    }
   }
 
   updateUI() {
@@ -542,6 +550,11 @@ export class StatsEngine {
 
     if (this.dom.onlineCount) {
       this.dom.onlineCount.textContent = formatNum(this.stats.online);
+    }
+
+    if (this.dom.navbarPresence && this.isConnected) {
+      this.dom.navbarPresence.dataset.state = 'connected';
+      this.dom.navbarPresence.textContent = `${formatNum(this.stats.online)} người online`;
     }
 
     if (this.dom.activeDetail) {

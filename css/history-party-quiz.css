@@ -1,0 +1,283 @@
+/* ==========================================================================
+   SCOPED STYLES FOR "LỊCH SỬ ĐẢNG CỘNG SẢN VIỆT NAM" (.history-party-quiz)
+   Matches computer-based exam software interface in reference photos.
+   All selectors are strictly namespaced under .history-party-quiz.
+   ========================================================================== */
+
+.history-party-quiz.quiz-main-container,
+.history-party-quiz .quiz-main-container {
+  max-width: 1180px;
+  padding: 18px 24px 96px 24px;
+}
+
+/* Question Header Section: Clean computer-exam light gray strip */
+.history-party-quiz .question-card-wrapper {
+  background: #eceff3;
+  border: 1px solid #d8dee6;
+  border-radius: 2px;
+  padding: 16px 20px;
+  box-shadow: none;
+  margin-bottom: 18px;
+}
+
+.history-party-quiz .q-number-label {
+  font-size: 15px;
+  font-weight: 700;
+  color: #1f2937;
+  margin-bottom: 4px;
+}
+
+.history-party-quiz .q-content-text {
+  font-size: 15px;
+  font-weight: 700;
+  color: #1f2937;
+  line-height: 1.5;
+}
+
+/* Vertical Answer Options Stack (1 column, full-width horizontal rows) */
+.history-party-quiz .history-answer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+  width: 100%;
+}
+
+.history-party-quiz .history-answer-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+/* Left Option Letter (A, B, C, D) separated outside the option box */
+.history-party-quiz .history-answer-label {
+  width: 22px;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #1f2937;
+  text-align: center;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+/* Horizontal Answer Row Box */
+.history-party-quiz .history-answer-box {
+  flex: 1;
+  min-width: 0;
+  background-color: #f8f9fa;
+  border: 1px solid #d1d5db;
+  border-radius: 3px;
+  padding: 10px 14px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.history-party-quiz .history-answer-box:hover {
+  background-color: #f1f5f9;
+  border-color: #9ca3af;
+}
+
+.history-party-quiz .history-answer-box:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+}
+
+/* Radio Circle & Checkbox Indicator */
+.history-party-quiz .history-answer-radio {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid #4b5563;
+  background-color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.history-party-quiz .history-answer-radio.is-checkbox {
+  border-radius: 2px;
+}
+
+/* Answer Text */
+.history-party-quiz .history-answer-content {
+  flex: 1;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 400;
+  color: #1f2937;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+/* Selected State */
+.history-party-quiz .history-answer-row.is-selected .history-answer-box {
+  background-color: #eff6ff;
+  border-color: #2563eb;
+}
+
+.history-party-quiz .history-answer-row.is-selected .history-answer-radio:not(.is-checkbox) {
+  border-color: #2563eb;
+  background-color: #ffffff;
+}
+
+.history-party-quiz .history-answer-row.is-selected .history-answer-radio:not(.is-checkbox)::after {
+  content: '';
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: #2563eb;
+}
+
+.history-party-quiz .history-answer-row.is-selected .history-answer-radio.is-checkbox {
+  border-color: #2563eb;
+  background-color: #2563eb;
+}
+
+.history-party-quiz .history-answer-row.is-selected .history-answer-radio.is-checkbox::after {
+  content: '✓';
+  display: block;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+/* Checked / Evaluation States */
+.history-party-quiz .history-answer-row.eval-correct .history-answer-box {
+  background-color: #f0fdf4 !important;
+  border-color: #16a34a !important;
+}
+
+.history-party-quiz .history-answer-row.eval-correct .history-answer-content {
+  color: #15803d !important;
+  font-weight: 600;
+}
+
+.history-party-quiz .history-answer-row.eval-correct .history-answer-radio {
+  border-color: #16a34a !important;
+  background-color: #16a34a !important;
+}
+
+.history-party-quiz .history-answer-row.eval-correct .history-answer-radio::after {
+  content: '✓';
+  display: block;
+  width: auto;
+  height: auto;
+  background: transparent;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.history-party-quiz .history-answer-row.eval-wrong .history-answer-box {
+  background-color: #fef2f2 !important;
+  border-color: #dc2626 !important;
+}
+
+.history-party-quiz .history-answer-row.eval-wrong .history-answer-content {
+  color: #b91c1c !important;
+}
+
+.history-party-quiz .history-answer-row.eval-wrong .history-answer-radio {
+  border-color: #dc2626 !important;
+  background-color: #dc2626 !important;
+}
+
+.history-party-quiz .history-answer-row.eval-wrong .history-answer-radio::after {
+  content: '✕';
+  display: block;
+  width: auto;
+  height: auto;
+  background: transparent;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.history-party-quiz .history-answer-row.eval-missed .history-answer-box {
+  background-color: #f0fdf4 !important;
+  border: 1.5px dashed #16a34a !important;
+}
+
+.history-party-quiz .history-answer-row.eval-missed .history-answer-content {
+  color: #15803d !important;
+  font-weight: 600;
+}
+
+.history-party-quiz .history-answer-row.eval-missed .history-answer-radio {
+  border-color: #16a34a !important;
+  background-color: #dcfce7 !important;
+}
+
+.history-party-quiz .history-answer-feedback {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.history-party-quiz .history-answer-feedback.correct {
+  color: #16a34a;
+}
+
+.history-party-quiz .history-answer-feedback.wrong {
+  color: #dc2626;
+}
+
+.history-party-quiz .history-answer-feedback.missed {
+  color: #15803d;
+}
+
+/* Responsive Mobile Layout */
+@media (max-width: 768px) {
+  .history-party-quiz.quiz-main-container,
+  .history-party-quiz .quiz-main-container {
+    padding: 12px 12px 88px 12px;
+  }
+
+  .history-party-quiz .question-card-wrapper {
+    padding: 12px 14px;
+    margin-bottom: 14px;
+  }
+
+  .history-party-quiz .q-number-label,
+  .history-party-quiz .q-content-text {
+    font-size: 14.5px;
+  }
+
+  .history-party-quiz .history-answer-list {
+    gap: 10px;
+  }
+
+  .history-party-quiz .history-answer-row {
+    gap: 8px;
+  }
+
+  .history-party-quiz .history-answer-label {
+    width: 18px;
+    font-size: 14px;
+  }
+
+  .history-party-quiz .history-answer-box {
+    padding: 10px 12px;
+    min-height: 46px;
+    gap: 10px;
+  }
+
+  .history-party-quiz .history-answer-content {
+    font-size: 13.8px;
+  }
+}
